@@ -606,7 +606,10 @@ more than `-T` (at least 10 s) ago, nor after the stall limit has ended an
 attempt. `q` during an attempt or a pause ends the open at once. Other
 errors (404, 403 ...) and other protocols get one attempt as before. Only the
 error of the last attempt is sent as `FF_ERROR`; with `-L FFMPEG_SILENT:0`
-each retry is logged (`open failed <err> (attempt 1 of 3), trying again`).
+each retry is logged (`open failed <err> (attempt 1 of 3), trying again`),
+and with `-L FFMPEG_DEBUG_LEVEL:10` an open ended by the interrupt callback
+logs why, once at the end of the open
+(`open interrupted: abortRequested=<0|1> dieNow=<0|1>`).
 
 A stalled open fails like any other open:
 `{"FF_ERROR":{"msg":"Connection timed out","code":-110}}`, a negative
@@ -1912,7 +1915,8 @@ image for the Amiko Viper 4K V20)
   of the first one, TangoCash (here a track for the decoder of the box first,
   then channels and bandwidth):
   [ce94a37](https://github.com/neutrino-images/ni-libstb-hal/commit/ce94a37).
-- The retry of an http(s) open after a transient failure, TangoCash:
+- The retry of an http(s) open after a transient failure and the log line
+  of an open stopped by the interrupt callback, TangoCash:
   [a74f004](https://github.com/neutrino-images/ni-libstb-hal/commit/a74f004).
 - CENC KIDs and keys also as UUID and base64/base64url (ClearKey JSON), see
   [CENC keys per KID](#-cenc-keys-per-kid), TangoCash:
