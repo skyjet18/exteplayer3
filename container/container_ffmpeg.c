@@ -2196,6 +2196,47 @@ static int network_read_retry(int64_t start, int64_t now)
     return now >= start && now - start < 10 * AV_TIME_BASE;
 }
 
+/* An http(s) open that fails the way a CDN edge in trouble does is tried
+ * again: a 5xx answer, an error page under a success status (the probe finds
+ * no media: AVERROR_INVALIDDATA), a connection that was reset or timed out,
+ * or closed before the answer (AVERROR_EOF).
+ * At most OPEN_HTTP_ATTEMPTS in all, after a pause of OPEN_HTTP_RETRY_PAUSE_MS
+ * times the attempt, and no new attempt once the first one started more than
+ * the http timeout (-T, 10 s by default, at least that) ago. */
+#define OPEN_HTTP_ATTEMPTS        3
+#define OPEN_HTTP_RETRY_PAUSE_MS  500
+#define OPEN_HTTP_RETRY_WINDOW_MS 10000
+
+static int open_err_transient(int err)
+{
+    return err == AVERROR_INVALIDDATA ||
+           err == AVERROR_HTTP_SERVER_ERROR ||
+           err == AVERROR(EAGAIN) ||
+           err == AVERROR(ETIMEDOUT) ||
+           err == AVERROR(ECONNRESET) ||
+           err == AVERROR_EOF;
+}
+
+/* q (abortRequested, set by the stdin thread) or the end of the playback */
+static int open_stop_requested(PlaybackHandler_t *p)
+{
+    return __atomic_load_n(&p->abortRequested, __ATOMIC_ACQUIRE) || PlaybackDieNow(0);
+}
+
+/* the pause before the next attempt, ended by a stop; 1: go on */
+static int open_retry_pause(PlaybackHandler_t *p, uint32_t ms)
+{
+    while (ms)
+    {
+        uint32_t step = ms < 20 ? ms : 20;
+        if (open_stop_requested(p))
+            return 0;
+        usleep(step * 1000);
+        ms -= step;
+    }
+    return !open_stop_requested(p);
+}
+
 static int64_t context_duration_ms(AVFormatContext *av)
 {
     return av->duration > 0 && av->duration != AV_NOPTS_VALUE ? av->duration / 1000 : 0;
@@ -4938,6 +4979,70 @@ static int32_t open_stalled(int32_t AVIdx, const char *what)
     return cERR_CONTAINER_FFMPEG_OPEN;
 }
 
+/* avformat_open_input() with the retry of a transient http(s) failure (see
+ * open_err_transient()). A failed open has freed the context and taken the
+ * options it used from the dictionary: each new attempt gets a new context
+ * with the interrupt callback and a copy of the options as they were. A
+ * stop during an attempt or the pause ends it at once (AVERROR_EXIT). */
+static int open_input_retrying(Context_t *context, int32_t AVIdx, const char *filename,
+                               AVInputFormat *fmt, AVDictionary **opts)
+{
+    PlaybackHandler_t *p = context->playback;
+    AVDictionary *saved = NULL;
+    /* scheme http: or https: (the inputs the retry is for) */
+    int http = !strncmp(filename, "http", 4) &&
+               (filename[4] == ':' || (filename[4] == 's' && filename[5] == ':'));
+    uint32_t window = p->httpTimeout > OPEN_HTTP_RETRY_WINDOW_MS ? p->httpTimeout : OPEN_HTTP_RETRY_WINDOW_MS;
+    int64_t start = av_gettime_relative();
+    int attempt, err;
+
+    if (http && av_dict_copy(&saved, *opts, 0) < 0)
+    {
+        av_dict_free(&saved);
+        http = 0;
+    }
+    for (attempt = 1; ; attempt++)
+    {
+        err = avformat_open_input(&avContextTab[AVIdx], filename, fmt, opts);
+        if (!err || !http || attempt >= OPEN_HTTP_ATTEMPTS || readStallFired || !open_err_transient(err))
+            break;
+        if ((av_gettime_relative() - start) / 1000 >= (int64_t)window)
+        {
+            ffmpeg_err("open failed %d after %u s, not tried again: %s\n",
+                       err, (unsigned)((av_gettime_relative() - start) / AV_TIME_BASE), filename);
+            break;
+        }
+        ffmpeg_err("open failed %d (attempt %d of %d), trying again: %s\n",
+                   err, attempt, OPEN_HTTP_ATTEMPTS, filename);
+        read_stall_disarm();
+        if (!open_retry_pause(p, OPEN_HTTP_RETRY_PAUSE_MS * attempt))
+        {
+            err = AVERROR_EXIT;
+            break;
+        }
+        avContextTab[AVIdx] = avformat_alloc_context();
+        if (!avContextTab[AVIdx])
+        {
+            err = AVERROR(ENOMEM);
+            break;
+        }
+        avContextTab[AVIdx]->interrupt_callback.callback = interrupt_cb;
+        avContextTab[AVIdx]->interrupt_callback.opaque = p;
+        av_dict_free(opts);
+        if (av_dict_copy(opts, saved, 0) < 0)
+        {
+            avformat_free_context(avContextTab[AVIdx]);
+            avContextTab[AVIdx] = NULL;
+            err = AVERROR(ENOMEM);
+            break;
+        }
+        drm_key_prepare(avContextTab[AVIdx], opts);
+        read_stall_arm(readStallLimitMs[AVIdx], NULL);
+    }
+    av_dict_free(&saved);
+    return err;
+}
+
 int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uint64_t fileSize, char *moovAtomFile, uint64_t moovAtomOffset, int32_t AVIdx)
 {
     int32_t err = 0;
@@ -5345,7 +5450,7 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
      * and the demuxers read more than once. The whole call is bounded:
      * while it runs the context can be freed under the callback. */
     read_stall_arm(readStallLimitMs[AVIdx], NULL);
-    if ((err = avformat_open_input(&avContextTab[AVIdx], filename, fmt, pavio_opts)) != 0)
+    if ((err = open_input_retrying(context, AVIdx, filename, fmt, pavio_opts)) != 0)
     {
         if (rtmp_proto_impl == 0 && //err == AVERROR_UNKNOWN &&
             rtmpProtoImplType == RTMP_NATIVE &&
