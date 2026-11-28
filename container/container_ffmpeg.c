@@ -2516,6 +2516,16 @@ static int open_retry_pause(PlaybackHandler_t *p, uint32_t ms)
     return !open_stop_requested(p);
 }
 
+/* Why the interrupt callback ended an open (AVERROR_EXIT): logged once, at
+ * the end of the open, not from the callback that FFmpeg polls in loops. */
+static void open_log_interrupted(PlaybackHandler_t *p, int err)
+{
+    if (err != AVERROR_EXIT || readStallFired)
+        return;
+    ffmpeg_printf(10, "open interrupted: abortRequested=%u dieNow=%d\n",
+                  (unsigned)__atomic_load_n(&p->abortRequested, __ATOMIC_ACQUIRE), (int)PlaybackDieNow(0));
+}
+
 static int64_t context_duration_ms(AVFormatContext *av)
 {
     return av->duration > 0 && av->duration != AV_NOPTS_VALUE ? av->duration / 1000 : 0;
@@ -5805,6 +5815,7 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
             char error[512];
 
             read_stall_disarm();
+            open_log_interrupted(context->playback, err);
             if (readStallFired)
             {
                 ffmpeg_err("open not finished after %u s, ended (%d)\n", readStallLimitMs[AVIdx] / 1000, err);
