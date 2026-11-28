@@ -221,6 +221,20 @@ else
   fi
 fi
 
+# ---- tests/open_retry.py --------------------------------------------------
+what="retry of a transient http(s) open failure (503, error page, closed connection; file and HLS; q; CENC keys)"
+if ! have tests/open_retry.py; then
+  skip open_retry "tests/open_retry.py is not in this tree" "$what"
+else
+  selected open_retry && player host
+  if [[ $host = yes ]]; then
+    step open_retry 600 "$what" \
+      python3 tests/open_retry.py --player "$OUT/exteplayer3-host" --ffmpeg "$FF" --pcm-fifo "$FIFO"
+  else
+    skip open_retry "the host player did not build" "$what"
+  fi
+fi
+
 # ---- tests/hls_switch.py: the four modes the README lists ----------------
 if ! have tests/hls_switch.py; then
   skip hls_switch "tests/hls_switch.py is not in this tree" "HLS audio switching"
