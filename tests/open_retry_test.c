@@ -8,7 +8,8 @@
 
 /* The retry of a transient http(s) open failure. avformat_open_input() is
  * the test's: it fails as a CDN edge in trouble does for the first attempts,
- * then opens a local file that stands in for what the server sends. */
+ * then opens a local file that stands in for what the server sends. Also
+ * the language codes counted as the same language (lang_equal()). */
 static int test_open_input(AVFormatContext **ps, const char *url, const AVInputFormat *format,
                            AVDictionary **options);
 #define avformat_open_input test_open_input
@@ -193,41 +194,92 @@ static void stop_during_the_pause(void)
     assert(now_ms() - start < 300);
 }
 
-static int run(const char *name, void (*test)(void))
+static void language_codes(void)
 {
-    int status;
+    assert(lang_equal("de", "de"));
+    assert(lang_equal("DE", "de"));
+    assert(lang_equal("qde", "de"));
+    assert(lang_equal("de", "Qde"));
+    assert(lang_equal("qde", "qde"));
+    assert(lang_equal(NULL, ""));
+    assert(!lang_equal("qde", "deu"));
+    assert(!lang_equal("q", "de"));
+    assert(!lang_equal("qdeu", "deu"));
+    assert(!lang_equal("en", "de"));
+    /* what the track reports stays as it is */
+    assert(!strcmp(lang_base("deu"), "deu") && !strcmp(lang_base("qen"), "en"));
+}
+
+/* one test case in a child process: a hanging retry loop fails the case
+ * (alarm) instead of the whole run */
+typedef struct {
+    const char *name;
+    void (*test)(void);
+} RetryCase_t;
+
+static const RetryCase_t cases[] = {
+    {"503 twice, then the media", server_error_then_media},
+    {"error page every time", error_page_every_time},
+    {"reset, then the media", reset_then_media},
+    {"404 once", not_found_once},
+    {"udp once", udp_once},
+    {"stop during the pause", stop_during_the_pause},
+    {"language codes", language_codes},
+};
+
+static int case_failed(const RetryCase_t *c)
+{
+    int status = 0;
     pid_t child = fork();
+
     assert(child >= 0);
-    if (!child) {
+    if (child == 0) {
         alarm(5);
-        test();
+        c->test();
         _exit(0);
     }
     assert(waitpid(child, &status, 0) == child);
-    if (WIFEXITED(status) && !WEXITSTATUS(status))
-        return 0;
-    fprintf(stderr, "open_retry: %s failed\n", name);
-    return 1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "open_retry: %s failed\n", c->name);
+        return 1;
+    }
+    return 0;
+}
+
+/* a mono 16 bit 8 kHz WAV of 32 silent samples: the media behind the fake
+ * http input */
+static void write_media(void)
+{
+    uint8_t buf[44 + 64] = {0};
+    int file;
+
+    memcpy(buf, "RIFF", 4);
+    buf[4] = 100;
+    memcpy(buf + 8, "WAVEfmt ", 8);
+    buf[16] = 16;
+    buf[20] = 1;                    /* PCM */
+    buf[22] = 1;                    /* mono */
+    buf[24] = 0x40; buf[25] = 0x1f; /* 8000 Hz */
+    buf[28] = 0x80; buf[29] = 0x3e; /* 16000 bytes/s */
+    buf[32] = 2;
+    buf[34] = 16;
+    memcpy(buf + 36, "data", 4);
+    buf[40] = 64;
+    file = mkstemp(wav);
+    assert(file >= 0);
+    assert(write(file, buf, sizeof(buf)) == (ssize_t)sizeof(buf));
+    assert(close(file) == 0);
 }
 
 int main(void)
 {
-    static const uint8_t header[44] = {
-        'R', 'I', 'F', 'F', 100, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
-        1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0,
-        'd', 'a', 't', 'a', 64, 0, 0, 0};
-    uint8_t samples[64] = {0};
+    size_t i;
     int failed = 0;
-    int file = mkstemp(wav);
-    assert(file >= 0 && write(file, header, sizeof(header)) == sizeof(header));
-    assert(write(file, samples, sizeof(samples)) == sizeof(samples) && !close(file));
+
+    write_media();
     ffmpeg_buf_size = 0; /* no read-ahead thread behind the http input */
-    failed += run("503 twice, then the media", server_error_then_media);
-    failed += run("error page every time", error_page_every_time);
-    failed += run("reset, then the media", reset_then_media);
-    failed += run("404 once", not_found_once);
-    failed += run("udp once", udp_once);
-    failed += run("stop during the pause", stop_during_the_pause);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        failed += case_failed(&cases[i]);
     unlink(wav);
     return failed ? 1 : 0;
 }

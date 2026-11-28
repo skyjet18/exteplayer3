@@ -593,6 +593,25 @@ static int dash_audio_compare(const Track_t *a, const Track_t *b)
     return 0;
 }
 
+/* Language codes compared as the same language: case-insensitive, and a
+ * code of the ISO 639-2 local-use range written as 'q' and a two-letter code
+ * ("qde" for a German Dolby track, as some broadcasters label them) counts
+ * as that two-letter code. Only for comparing: the track keeps its name. */
+static const char *lang_base(const char *lang)
+{
+    if (lang == NULL)
+        return "";
+    if (strlen(lang) == 3 && (lang[0] == 'q' || lang[0] == 'Q') &&
+        isalpha((unsigned char)lang[1]) && isalpha((unsigned char)lang[2]))
+        return lang + 1;
+    return lang;
+}
+
+static int lang_equal(const char *a, const char *b)
+{
+    return !strcasecmp(lang_base(a), lang_base(b));
+}
+
 /* MPEG-DASH exports every audio representation as a stream of its own, in
  * manifest order. Without a requested track the player starts with the best
  * one (dash_audio_compare()) of the language of the first track instead of
@@ -620,7 +639,7 @@ static int32_t select_dash_audio(Track_t *tracks, int32_t count, int32_t first)
     {
         if (tracks[i].pending || tracks[i].Id < 0 || !tracks[i].stream ||
             tracks[i].AVIdx != tracks[first].AVIdx ||
-            strcasecmp(tracks[i].Name ? tracks[i].Name : "", lang))
+            !lang_equal(tracks[i].Name, lang))
             continue;
         if (dash_audio_compare(&tracks[i], &tracks[best]) > 0)
             best = i;

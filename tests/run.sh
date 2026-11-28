@@ -112,7 +112,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
 timeout 20 "$tmp/net_stall"
 rm -f "$tmp/net_stall"
 # The retry of a transient http(s) open failure, with avformat_open_input()
-# taken over by the test.
+# taken over by the test, and the language codes of the same language.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \

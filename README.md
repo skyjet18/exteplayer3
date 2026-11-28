@@ -112,7 +112,9 @@
 - DASH start audio track: the DASH demuxer exports every audio representation
   as a track of its own, in manifest order. Without `-t` the player no longer
   starts with the first one but with the best one of the same language as the
-  first (the language stays the choice of the front end), close to
+  first (the language stays the choice of the front end; a code of the
+  ISO 639-2 local-use range written as `q` + two-letter code, such as `qde`
+  for a German Dolby track, counts as that code), close to
   `av_find_best_stream()`: first the disposition (not hearing/visually
   impaired, then default), then a track the decoder of the box takes over one
   decoded to PCM or transcoded by the player (software decoding/transcoding
@@ -1915,8 +1917,9 @@ image for the Amiko Viper 4K V20)
   of the first one, TangoCash (here a track for the decoder of the box first,
   then channels and bandwidth):
   [ce94a37](https://github.com/neutrino-images/ni-libstb-hal/commit/ce94a37).
-- The retry of an http(s) open after a transient failure and the log line
-  of an open stopped by the interrupt callback, TangoCash:
+- The retry of an http(s) open after a transient failure, language codes
+  `qXX` as language `XX` when DASH audio tracks are grouped by language, and
+  the log line of an open stopped by the interrupt callback, TangoCash:
   [a74f004](https://github.com/neutrino-images/ni-libstb-hal/commit/a74f004).
 - CENC KIDs and keys also as UUID and base64/base64url (ClearKey JSON), see
   [CENC keys per KID](#-cenc-keys-per-kid), TangoCash:
