@@ -111,6 +111,18 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/net_stall"
 timeout 20 "$tmp/net_stall"
 rm -f "$tmp/net_stall"
+# The retry of a transient http(s) open failure, with avformat_open_input()
+# taken over by the test.
+$cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
+    -Wno-deprecated-declarations -Iinclude -Iexternal \
+    -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
+    tests/open_retry_test.c tools/*.c output/writer/common/misc.c \
+    -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
+    "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
+    "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/open_retry"
+timeout 30 "$tmp/open_retry"
+rm -f "$tmp/open_retry"
 # The seek of the read-ahead buffer through its filler thread, to a position
 # beyond 2 GiB and with an error of the input.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
