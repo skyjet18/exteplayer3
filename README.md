@@ -1860,6 +1860,9 @@ also in OpenViX/exteplayer3)
   transcoded); the PCM header of the Dreambox; the full stream probe for
   UDP and RTP, atvcaptain:
   [d57e8e2](https://github.com/oe-alliance/exteplayer3/commit/d57e8e2).
+  The same for the GT Combo (C20, model `gtcombo`), which has the same audio
+  service, atvcaptain: oe-alliance-core
+  [cc473e8](https://github.com/oe-alliance/oe-alliance-core/commit/cc473e8).
   Other receivers are not affected.
 
 **OpenVu** ([OpenVu/exteplayer3](https://github.com/OpenVu/exteplayer3))
