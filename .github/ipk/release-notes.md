@@ -8,7 +8,7 @@ like; release_notes.py fills in the {{...}} placeholders:
   {{FFMPEG9}}          FFmpeg version of the packages, e.g. 9.0.2
   {{FFMPEG_VERSIONS}}  the FFmpeg versions of the attached ipks, e.g. 9.0.2
   {{PACKAGES}}         table of the attached ipks (file, images, FFmpeg,
-                       highest glibc version needed)
+                       highest glibc version needed, size, downloads)
   {{MISSING}}          a note when a variant could not be built for this
                        version (empty otherwise)
   {{CHANGES}}          merged pull requests and commits since the previous
@@ -16,6 +16,8 @@ like; release_notes.py fills in the {{...}} placeholders:
 This comment is not part of the release text.
 -->
 # Prebuilt packages of exteplayer3 {{VERSION}}
+
+![Downloads](https://img.shields.io/github/downloads/{{REPOSITORY}}/{{TAG}}/total?color=blue&style=flat-square)
 
 Prebuilt packages of exteplayer3 based on this repository. They are built with the patched FFmpeg {{FFMPEG_VERSIONS}} (available [here](https://github.com/{{FFMPEG_REPO}})) and most dependencies are included directly in the ipk. The packages can be installed on most distributions and replace exteplayer3 from the distribution feeds.
 
@@ -28,6 +30,8 @@ Prebuilt packages of exteplayer3 based on this repository. They are built with t
 - **FFmpeg 9** (`_ffmpeg9_` in the file name): the current FFmpeg series (everything from 7.0 to 9.0): newer decoders (e.g. VVC/H.266, xHE-AAC), the fixes of HLS, DASH and the network code since 6.1, SRT streams (`srt://`, libsrt; not in the MIPS package, to keep it small), and TLS server certificates are verified by default (with the CA certificates of the image in `/etc/ssl`). The earlier prebuilt packages had FFmpeg 6.1.
 
 ## Install
+
+`SHA256SUMS` has the SHA-256 checksums of the files: `sha256sum /tmp/<file>` on the box shows the one of the downloaded file, it must be the same as the line of that file in `SHA256SUMS`.
 
 Copy the file to `/tmp` on the box and run:
 

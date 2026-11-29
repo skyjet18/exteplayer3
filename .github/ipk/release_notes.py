@@ -115,6 +115,19 @@ def buildinfo(path):
     return info
 
 
+def size(path):
+    try:
+        return '%.1f MB' % (os.path.getsize(path) / 1e6)
+    except OSError:
+        return '?'
+
+
+def downloads(repo, tag, f):
+    # shields.io badge with the download count of one file of the release
+    return ('![downloads](https://img.shields.io/github/downloads/%s/%s/%s?label=&color=blue&style=flat-square)'
+            % (repo, tag, f))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dist', required=True)
@@ -131,7 +144,7 @@ def main():
     ipks = sorted(f for f in os.listdir(a.dist) if f.endswith('.ipk'))
     ff = {'6': '6.1', '9': '9'}
     built = []
-    rows = ['| File | Images | FFmpeg | needs glibc |', '|---|---|---|---|']
+    rows = ['| File | Images | FFmpeg | needs glibc | Size | Downloads |', '|---|---|---|---|---|---|']
     for f in ipks:
         m = re.match(r'exteplayer3_.*_ffmpeg([0-9]+)_([a-z0-9]+)\.ipk$', f)
         major, label = (m.group(1), m.group(2)) if m else ('?', '?')
@@ -143,8 +156,9 @@ def main():
         if major in ff and major not in built:
             built.append(major)
         url = 'https://github.com/%s/releases/download/%s/%s' % (a.repo, a.tag, f)
-        rows.append('| [`%s`](%s) | %s | %s | %s |' % (f, url, images, info.get('ffmpeg', major),
-                                                     info.get('glibc', '?')))
+        rows.append('| [`%s`](%s) | %s | %s | %s | %s | %s |' % (f, url, images, info.get('ffmpeg', major),
+                                                               info.get('glibc', '?'), size(os.path.join(a.dist, f)),
+                                                               downloads(a.repo, a.tag, f)))
 
     # the Dreambox OS debs: the files of the ipk of that architecture
     debs = sorted(f for f in os.listdir(a.dist) if f.endswith('_dreamos.deb'))
@@ -156,8 +170,11 @@ def main():
         images = {'armhf': 'Dreambox OS: DM900, DM920', 'mipsel': 'Dreambox OS: DM520, DM525'}[m.group(3)]
         info = buildinfo(os.path.join(a.dist, '%s_%s.buildinfo.txt' % (m.group(1), label)))
         url = 'https://github.com/%s/releases/download/%s/%s' % (a.repo, a.tag, f)
-        rows.append('| [`%s`](%s) | %s, untested | %s | %s |' % (f, url, images, info.get('ffmpeg', m.group(2)),
-                                                               info.get('glibc', '?')))
+        rows.append('| [`%s`](%s) | %s, untested | %s | %s | %s | %s |' % (f, url, images,
+                                                                         info.get('ffmpeg', m.group(2)),
+                                                                         info.get('glibc', '?'),
+                                                                         size(os.path.join(a.dist, f)),
+                                                                         downloads(a.repo, a.tag, f)))
 
     missing = [f for f in a.expected.split() if f not in ipks]
     note = ''

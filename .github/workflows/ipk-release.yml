@@ -600,6 +600,12 @@ jobs:
         # the ipks and the Dreambox OS debs
         shopt -s nullglob
         files=(dist/*.ipk dist/*.deb)
+        # SHA-256 checksums of the packages of this run, attached as well
+        if [ ${#files[@]} -gt 0 ]; then
+          (cd dist && sha256sum -- "${files[@]#dist/}" > SHA256SUMS)
+          cat dist/SHA256SUMS
+          files+=(dist/SHA256SUMS)
+        fi
         if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
           # --clobber: replaces files of the same name (tag push and release)
           gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
