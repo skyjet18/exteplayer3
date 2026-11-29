@@ -126,8 +126,17 @@ void FlushBits(BitPacker_t * ld)
     ld->BitBuffer = 0;
 }
 
-/* true when /proc/stb/info/model is "gtxcombo" (the GTX Combo, recognised
- * by its model name as in the OE-Alliance tree) */
+/* true when the line starts with name and ends right after it (the end of
+ * the line or of the file) */
+static bool IsModelName(const char *line, const char *name, size_t len)
+{
+    return 0 == strncmp(line, name, len) &&
+           ('\0' == line[len] || '\n' == line[len] || '\r' == line[len]);
+}
+
+/* true when /proc/stb/info/model is "gtxcombo" (the GTX Combo) or
+ * "gtcombo" (the GT Combo, C20, with the same audio service), recognised by
+ * the model name as in the OE-Alliance tree */
 static bool IsGtxComboSTB(void)
 {
     char model[32];
@@ -140,9 +149,7 @@ static bool IsGtxComboSTB(void)
     }
     if (NULL != fgets(model, (int)sizeof(model), f))
     {
-        /* the name and then the end of the line (or of the file) */
-        gtx = 0 == strncmp(model, "gtxcombo", 8) &&
-              ('\0' == model[8] || '\n' == model[8] || '\r' == model[8]);
+        gtx = IsModelName(model, "gtxcombo", 8) || IsModelName(model, "gtcombo", 7);
     }
     fclose(f);
     return gtx;
