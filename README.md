@@ -1299,6 +1299,18 @@ debug log shows `DD+ -> DD+ switch: flush only, decoder kept running`. A switch 
 other codec, and the first switch after an audio start or stop, still restart
 the decoder in full.
 
+### Seek with AC-3, E-AC-3 or DTS
+
+With a codec the receiver can pass on as a bitstream, clearing the audio
+buffer alone after a backward seek leaves the Broadcom decoder out of step in
+passthrough mode: `[AUD]: cpfa err` / `!!! audio poll error` every 5 s in the
+kernel log, and some seconds later the picture position jumps back by several
+seconds (Vu+ Uno 4K SE, YouTube 5.1 with separate audio, a pause after the seek
+makes it worse). So the clear of a seek restarts a running AC-3, E-AC-3 or DTS
+decoder the way an audio switch does (stop, bypass mode, play) on every model;
+`-L LINUXDVB_DEBUG_LEVEL:10` logs `clear: audio decoder restarted`.
+`EP3_CLEAR_RESTART=0` in the environment keeps the clear alone.
+
 ---
 
 ## 🧬 Backport provenance and exclusions
