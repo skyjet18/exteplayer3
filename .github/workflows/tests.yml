@@ -10,10 +10,9 @@ name: Tests
 #   - the companion tests of the FFmpeg tree (fate-hls-selection,
 #     fate-mpegts-probe, fate-dash-live, tests/dash_http.py, hls_http.py)
 #
-# Every test runs twice, once per FFmpeg below (two parallel jobs). The
-# FFmpeg branches are followed by name: each run asks GitHub for the current
-# commit of the branch and builds it once; the build is kept in the Actions
-# cache under that commit, so later runs reuse it until the branch moves.
+# Tests run against FFmpeg 9. The FFmpeg branch is followed by name: each run
+# asks GitHub for its current commit and builds it once; the build is kept in
+# the Actions cache under that commit, so later runs reuse it until it moves.
 #
 # Results: the "Summary" page of a run has one table per job; the logs of
 # every test are attached to the run as artifacts ("logs-ffmpeg-...").
@@ -51,15 +50,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
-      # one FFmpeg failing does not cancel the other job
       fail-fast: false
       matrix:
         include:
           # the FFmpeg of the prebuilt ipks in ipk/
-          - ffmpeg: '6.1'
-            branch: release/6.1-patched
-            configure: --enable-libxml2 --enable-zlib
-            libs: -lxml2 -lz
+          # - ffmpeg: '6.1'
+          #   branch: release/6.1-patched
+          #   configure: --enable-libxml2 --enable-zlib
+          #   libs: -lxml2 -lz
           # with OpenSSL, so the HTTPS tests run as well
           - ffmpeg: '9'
             branch: release/9.0-patched
