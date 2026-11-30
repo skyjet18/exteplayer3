@@ -234,14 +234,14 @@ static void cancelled_by_stop(void)
     assert(LinuxDvbEac3RestartState() == 0);
 }
 
-/* No fast polling for ever when the first packet is late; it is due all the same. */
+/* Fast polling until the first packet, however late it is; then due at once. */
 static void late_first_packet(void)
 {
     uint8_t data[4] = {0x0b, 0x77};
     AudioVideoOut_t out = {.data = data, .len = sizeof(data), .type = "audio"};
     start();
     clock_ms += 5000;
-    assert(LinuxDvbEac3RestartState() == 0);
+    assert(LinuxDvbEac3RestartState() == 1);
     assert(!LinuxDvbOutput.Write(&context, &out));
     assert(LinuxDvbEac3RestartState() == 2);
     assert(LinuxDvbEac3RestartState() == 0);
