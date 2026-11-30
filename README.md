@@ -39,7 +39,7 @@
       <a href="https://github.com/skyjet18/exteplayer3/tags"><img alt="Latest version" src="https://img.shields.io/github/v/tag/skyjet18/exteplayer3?filter=v*&label=Latest%20version&color=darkviolet"></a>
       <a href="https://github.com/skyjet18/exteplayer3/releases/latest"><img alt="Release date" src="https://img.shields.io/github/release-date/skyjet18/exteplayer3?label=From&color=darkviolet"></a>
       <a href="https://github.com/skyjet18/exteplayer3/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/skyjet18/exteplayer3/total.svg?label=Downloads"></a>
-      <a href="https://github.com/skyjet18/FFmpeg"><img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-6.1%20%7C%209.0-darkgreen.svg"></a>
+      <a href="https://github.com/skyjet18/FFmpeg"><img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-9.0%20(packages)%20%7C%206.1%20(builds)-darkgreen.svg"></a>
     </td>
   </tr>
   <tr>
