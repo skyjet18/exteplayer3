@@ -93,10 +93,14 @@ static Writer_t eac3_writer = {.reset = reset_writer, .writeData = write_packet,
 static Writer_t ac3_writer = {.reset = reset_writer, .writeData = write_packet, .caps = &ac3_caps};
 static WriterCaps_t dts_caps = {.dvbStreamType = AUDIOTYPE_DTS};
 static Writer_t dts_writer = {.reset = reset_writer, .writeData = write_packet, .caps = &dts_caps};
+static WriterCaps_t aac_caps = {.dvbStreamType = AUDIOTYPE_AAC};
+static Writer_t aac_writer = {.reset = reset_writer, .writeData = write_packet, .caps = &aac_caps};
 Writer_t *getWriter(char *name)
 {
     if (!strcmp(name, "A_DTS"))
         return &dts_writer;
+    if (!strcmp(name, "A_AAC"))
+        return &aac_writer;
     return !strcmp(name, "A_EAC3") ? &eac3_writer : &ac3_writer;
 }
 Writer_t *getDefaultVideoWriter(void) { return NULL; }
@@ -355,6 +359,41 @@ static void dash_kept(void)
     assert(!full_switch("A_EAC3"));
 }
 
+/* The clear of a seek with AC-3, E-AC-3 or DTS: the decoder is restarted as
+ * by a switch (stop, bypass mode, play), on any model, unless
+ * EP3_CLEAR_RESTART=0; other codecs are only cleared. */
+static int clear_restarts(const char *what)
+{
+    encoding = what;
+    calls_reset();
+    assert(!Command(&context, OUTPUT_CLEAR, "audio"));
+    assert(called(AUDIO_CLEAR_BUFFER) == 1 && called(AUDIO_CONTINUE) == 1);
+    if (!called(AUDIO_STOP))
+    {
+        assert(!called(AUDIO_SET_BYPASS_MODE) && !called(AUDIO_PLAY));
+        return 0;
+    }
+    assert(called(AUDIO_STOP) == 1 && called(AUDIO_SET_BYPASS_MODE) == 1 && called(AUDIO_PLAY) == 1);
+    return 1;
+}
+
+static void passthrough_clear(void)
+{
+    model = "uno4kse\n";
+    encoding = "A_AC3";
+    start();
+    assert(clear_restarts("A_AC3"));
+    assert(clear_restarts("A_EAC3"));
+    assert(clear_restarts("A_DTS"));
+    assert(!clear_restarts("A_AAC"));
+    assert(!setenv("EP3_CLEAR_RESTART", "0", 1));
+    assert(!clear_restarts("A_AC3"));
+    assert(!unsetenv("EP3_CLEAR_RESTART"));
+    assert(!Command(&context, OUTPUT_STOP, "audio"));
+    /* no decoder running: nothing to restart */
+    assert(!clear_restarts("A_AC3"));
+}
+
 static int run(const char *name, void (*test)(void))
 {
     int status;
@@ -398,5 +437,6 @@ int main(void)
     failed += run("DD+ switch with EP3_EAC3_RESTART=0", full_forced_off);
     failed += run("DD+ switch with DASH on another model", full_dash_other_model);
     failed += run("DASH DD+ -> DD+ switch keeps the decoder", dash_kept);
+    failed += run("passthrough clear restarts the decoder", passthrough_clear);
     return failed ? 1 : 0;
 }
