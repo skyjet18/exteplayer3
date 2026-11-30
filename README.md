@@ -1267,7 +1267,7 @@ when the receiver passes DD+ on as a bitstream, while an audio switch made
 afterwards gives sound. The non-SH4 DVB backend therefore follows that start
 once by the restart an audio switch does, without changing the track: once
 the first DD+ packet is written and 100 ms after the audio start, the command
-loop restarts the audio decoder (`OUTPUT_SWITCH`, with `isSeeking` set) and
+loop restarts the audio decoder (`OUTPUT_SWITCH`) and
 then seeks by 0 s, which feeds the audio again. The decoder is restarted in
 any case: right after the start a file has no decoder position yet and that
 seek can be refused. It is armed at every audio start (a loop restart of the
@@ -1275,10 +1275,10 @@ file and DASH included), for the E-AC-3 bitstream writer (software-decoded
 DD+ uses the PCM writer), on a VU+ whose `/proc/stb/info/vumodel` starts with
 `ultimo4k` or `duo4kse` and whose `/proc/stb/audio/ac3` starts with
 `passthrough`. Everywhere else nothing changes: the command loop keeps its
-1 s idle wait. While the restart is due it polls every 20 ms; a first DD+
-packet later than 5 s gets its restart with the next 1 s poll. An audio
-switch or stop before that point cancels it. This is the restart, timing and
-model test of OpenBH, which has it running on these two models.
+1 s idle wait. While the restart is armed it polls every 20 ms, until the
+first DD+ packet has come. An audio switch or stop before that point cancels
+it. This is the code of OpenBH, taken over as it is, which has it running on
+these two models.
 
 `EP3_EAC3_RESTART=1` arms it on any receiver and `EP3_EAC3_RESTART=0` never;
 only these exact values are honored, anything else keeps the model and mode
@@ -1295,7 +1295,7 @@ another track written as E-AC-3 (native E-AC-3, or DTS/TrueHD transcoded with
 `-E`, `--dts-eac3`, `--truehd-eac3`) does not stop the decoder or set the
 mode again: only its buffer is cleared (DASH: and the audio writer reset), a
 paused decoder stays paused, and the
-debug log shows `DD+ -> DD+ switch, decoder kept running`. A switch to any
+debug log shows `DD+ -> DD+ switch: flush only, decoder kept running`. A switch to any
 other codec, and the first switch after an audio start or stop, still restart
 the decoder in full.
 

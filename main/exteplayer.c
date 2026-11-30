@@ -1008,18 +1008,15 @@ extern int LinuxDvbEac3RestartState(void);
 /* The restart of the audio decoder that an audio track switch does, without
  * a change of track, then a 0 s seek that feeds the audio again. Done once
  * after every DD+ passthrough start on Vu+ Ultimo 4K / Duo 4K SE, which
- * stays silent without it. The decoder is restarted in any case: right
- * after the start a file has no decoder position yet and the seek can be
- * refused (the order of OpenBH). isSeeking keeps the demuxer thread out of
- * the output during the restart, as it does for a switch. */
+ * stays silent without it. */
 static void Eac3PassthroughRestart(void)
 {
-    uint8_t wasSeeking = g_player->playback->isSeeking;
+    /* OpenBH: the restart of the OpenBH version that works on the Vu+
+     * Ultimo 4K / Duo 4K SE: the audio output is switched (stop, bypass mode,
+     * play), then a 0 s seek feeds the audio again */
     int64_t sec = 0;
 
-    g_player->playback->isSeeking = 1;
     g_player->output->audio->Command(g_player, OUTPUT_SWITCH, (void*)"audio");
-    g_player->playback->isSeeking = wasSeeking;
     g_player->playback->Command(g_player, PLAYBACK_SEEK, (void*)&sec);
 }
 
