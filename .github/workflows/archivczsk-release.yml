@@ -1,0 +1,314 @@
+name: ArchivCZSK release
+
+# Builds the same player and dependencies as ipk-release.yml, then publishes
+# flat ZIPs for the ArchivCZSK tools_player directories as run artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      arches:
+        description: Architectures
+        type: choice
+        options: ['all', 'both', 'armhf', 'mipsel', 'aarch64']
+        default: 'all'
+      version:
+        description: 'Older version, e.g. 185: built from the commit that set it (master only)'
+        type: string
+        default: ''
+      ref:
+        description: 'With "version": commit or branch to build instead'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archivczsk-${{ github.ref }}${{ inputs.version && format('-v{0}', inputs.version) || '' }}
+  cancel-in-progress: false
+
+env:
+  MAX_GLIBC: '2.19'
+  FFMPEG_REPO: skyjet18/FFmpeg
+  R: /opt/oldroot
+
+jobs:
+  setup:
+    name: Version and FFmpeg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.s.outputs.version }}
+      sha: ${{ steps.s.outputs.sha }}
+      arches: ${{ steps.s.outputs.arches }}
+      matrix: ${{ steps.s.outputs.matrix }}
+    steps:
+    - name: Check out this repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - name: Version, FFmpeg and architectures
+      id: s
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        INPUT_ARCHES: ${{ inputs.arches }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_REF: ${{ inputs.ref }}
+      run: |
+        set -eu
+        version_of() {
+          if git cat-file -e "$1:include/version.h" 2> /dev/null; then
+            git show "$1:include/version.h" | tr -d '\r' |
+              sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*EXTEPLAYER3_VERSION[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1
+          else
+            git show "$1:main/exteplayer.c" 2> /dev/null | tr -d '\r' | sed -n '/EPLAYER3_EXTENDED.*version/,/;/p' |
+              tr -d '\n' | sed -n 's/.*", *\([0-9][0-9]*\)[,)].*/\1/p' | head -1
+          fi
+        }
+        sha=$(git rev-parse HEAD)
+        version=$(version_of HEAD)
+        if [ -n "$INPUT_VERSION" ]; then
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::version is only supported on $DEFAULT_BRANCH"
+            exit 1
+          fi
+          version=${INPUT_VERSION#v}
+          if ! [[ $version =~ ^[0-9]+$ ]]; then
+            echo "::error::version '$INPUT_VERSION': a number like 185"
+            exit 1
+          fi
+          if [ -n "$INPUT_REF" ]; then
+            git fetch -q origin "$INPUT_REF" || { echo "::error::ref '$INPUT_REF' not found"; exit 1; }
+            sha=$(git rev-parse FETCH_HEAD)
+          else
+            sha=""
+            prev=""
+            for c in $(git rev-list --reverse --first-parent HEAD -- include/version.h main/exteplayer.c); do
+              v=$(version_of "$c")
+              if [ "$v" = "$version" ] && [ "$prev" != "$version" ]; then sha=$c; fi
+              prev=$v
+            done
+            if [ -z "$sha" ]; then
+              echo "::error::version $version is not in the history of $DEFAULT_BRANCH; give the commit with ref"
+              exit 1
+            fi
+          fi
+          if [ "$(version_of "$sha")" != "$version" ]; then
+            echo "::error::the commit $sha reports version $(version_of "$sha"), not $version"
+            exit 1
+          fi
+        elif [ -n "$INPUT_REF" ]; then
+          echo "::error::ref requires version"
+          exit 1
+        fi
+        if [ -z "$version" ]; then
+          echo "::error::no player version found"
+          exit 1
+        fi
+        armhf='{"arch":"armhf","label":"armv7ahf"}'
+        mipsel='{"arch":"mipsel","label":"mips32el"}'
+        aarch64='{"arch":"arm64","label":"aarch64"}'
+        case ${INPUT_ARCHES:-all} in
+          armhf) list="$armhf" ;;
+          mipsel) list="$mipsel" ;;
+          aarch64) list="$aarch64" ;;
+          both) list="$armhf $mipsel" ;;
+          all) list="$armhf $mipsel $aarch64" ;;
+          *) echo "::error::unknown architecture selection: $INPUT_ARCHES"; exit 1 ;;
+        esac
+        branch=release/9.0-patched
+        ffsha=$(git ls-remote "https://github.com/$FFMPEG_REPO" "refs/heads/$branch" | cut -f1)
+        if [ -z "$ffsha" ]; then
+          echo "::error::branch $branch not found in $FFMPEG_REPO"
+          exit 1
+        fi
+        rootfs=""
+        matrix=""
+        for a in $list; do
+          rootfs="$rootfs${rootfs:+,}$a"
+          matrix="$matrix${matrix:+,}${a%\}},\"ffmpeg\":\"9\",\"ffmpeg_branch\":\"$branch\",\"ffmpeg_sha\":\"$ffsha\"}"
+        done
+        {
+          echo "version=$version"
+          echo "sha=$sha"
+          echo "arches={\"include\":[$rootfs]}"
+          echo "matrix={\"include\":[$matrix]}"
+        } | tee -a "$GITHUB_OUTPUT"
+        echo "exteplayer3 $version ($sha); FFmpeg $branch at $ffsha" >> "$GITHUB_STEP_SUMMARY"
+
+  rootfs:
+    name: Build environment ${{ matrix.arch }}
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.arches) }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+    - name: Check out this repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: In the cache?
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: rootfs.tar.zst
+        key: jessie-${{ matrix.arch }}-${{ hashFiles('.github/ipk/rootfs.sh', '.github/ipk/deps.sh', '.github/ipk/versions.sh', '.github/ipk/binfmt.sh') }}
+        lookup-only: true
+    - name: Userland and libraries
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: bash .github/ipk/rootfs.sh "$R" "$PWD/rootfs.tar.zst"
+    - name: Into the cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: rootfs.tar.zst
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  ffmpeg:
+    name: FFmpeg ${{ matrix.ffmpeg }} ${{ matrix.arch }}
+    needs: [setup, rootfs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      FFMPEG_VERSION: ${{ matrix.ffmpeg }}
+      FFMPEG_SHA: ${{ matrix.ffmpeg_sha }}
+    steps:
+    - name: Check out this repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: In the cache?
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ffstage.tar.zst
+        key: ffstage-archivczsk-${{ matrix.ffmpeg }}-${{ matrix.ffmpeg_sha }}-${{ matrix.arch }}-${{ hashFiles('.github/ipk/rootfs.sh', '.github/ipk/deps.sh', '.github/ipk/versions.sh', '.github/ipk/binfmt.sh') }}-${{ hashFiles('.github/ipk/ffmpeg.sh', '.github/ipk/archivczsk-path.sh') }}
+        lookup-only: true
+    - name: Build environment from the cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: rootfs.tar.zst
+        key: jessie-${{ matrix.arch }}-${{ hashFiles('.github/ipk/rootfs.sh', '.github/ipk/deps.sh', '.github/ipk/versions.sh', '.github/ipk/binfmt.sh') }}
+        fail-on-cache-miss: true
+    - name: Configure and compile
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        set -eux
+        mkdir -p src/ffmpeg
+        curl --proto '=https' -sSL --retry 5 --retry-all-errors "https://github.com/$FFMPEG_REPO/archive/$FFMPEG_SHA.tar.gz" | tar -xz --strip-components=1 -C src/ffmpeg
+        bash .github/ipk/chroot.sh "$PWD/rootfs.tar.zst"
+        target=$(bash .github/ipk/archivczsk-path.sh "$ARCH")
+        rc=0
+        sudo chroot "$R" /usr/bin/env ARCH="$ARCH" FFMPEG_VERSION="$FFMPEG_VERSION" FF_RPATH="$target" FF_FORCE_RPATH=1 /bin/bash /w/.github/ipk/ffmpeg.sh || rc=$?
+        sudo chown -R "$(id -u)" out || true
+        [ "$rc" = 0 ]
+        sudo tar --numeric-owner -C "$R/opt/ffstage" -c . | zstd -T0 -6 > ffstage.tar.zst
+    - name: Into the cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ffstage.tar.zst
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - name: Keep the logs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: archivczsk-ffmpeg-logs-${{ matrix.arch }}
+        path: out/ffmpeg
+        if-no-files-found: ignore
+        retention-days: 14
+
+  package:
+    name: ZIP FFmpeg ${{ matrix.ffmpeg }} ${{ matrix.label }}
+    needs: [setup, ffmpeg]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+    - name: Check out this repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out the player source
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.setup.outputs.sha }}
+        path: player-src
+    - name: Build environment from the cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: rootfs.tar.zst
+        key: jessie-${{ matrix.arch }}-${{ hashFiles('.github/ipk/rootfs.sh', '.github/ipk/deps.sh', '.github/ipk/versions.sh', '.github/ipk/binfmt.sh') }}
+        fail-on-cache-miss: true
+    - name: FFmpeg from the cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ffstage.tar.zst
+        key: ffstage-archivczsk-${{ matrix.ffmpeg }}-${{ matrix.ffmpeg_sha }}-${{ matrix.arch }}-${{ hashFiles('.github/ipk/rootfs.sh', '.github/ipk/deps.sh', '.github/ipk/versions.sh', '.github/ipk/binfmt.sh') }}-${{ hashFiles('.github/ipk/ffmpeg.sh', '.github/ipk/archivczsk-path.sh') }}
+        fail-on-cache-miss: true
+    - name: Environment and test media
+      run: |
+        set -eux
+        bash .github/ipk/chroot.sh "$PWD/rootfs.tar.zst" "$PWD/ffstage.tar.zst"
+        sudo apt-get install -y -q ffmpeg zip unzip
+        S=/tmp/samples
+        mkdir -p "$S/hls"
+        ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+            -t 6 -c:v libx264 -preset veryfast -g 25 -pix_fmt yuv420p -c:a aac -b:a 64k "$S/sample.mp4"
+        ffmpeg -v error -i "$S/sample.mp4" -c copy -f mpegts "$S/sample.ts"
+        ffmpeg -v error -i "$S/sample.mp4" -c copy -f hls -hls_time 2 -hls_playlist_type vod \
+            -master_pl_name master.m3u8 "$S/hls/stream.m3u8"
+        openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -days 30 \
+            -keyout "$S/key.pem" -out "$S/crt.pem" 2> /dev/null
+        cat "$S/key.pem" "$S/crt.pem" > "$S/cert.pem"
+        sudo cp -r "$S" "$R/samples"
+    - name: Test ZIP packaging
+      run: bash tests/archivczsk_package_test.sh
+    - name: Compile, bundle and smoke tests
+      run: |
+        set -eu
+        python3 .github/ipk/https_server.py /tmp/samples /tmp/samples/cert.pem 8443 > /tmp/https.log 2>&1 &
+        sleep 2
+        target=$(bash .github/ipk/archivczsk-path.sh "$ARCH")
+        rc=0
+        sudo chroot "$R" /usr/bin/env ARCH="$ARCH" HTTPS_PORT=8443 PLAYER_SRC=/w/player-src DEPS_RPATH="$target" BUNDLE_REMOVE_FOREIGN_RPATH=1 /bin/bash /w/.github/ipk/player.sh || rc=$?
+        sudo chown -R "$(id -u)" out
+        cat out/player/smoke.txt
+        [ "$rc" = 0 ]
+        test -x out/player/bundle/bin/exteplayer3
+    - name: Create and verify ZIP
+      env:
+        VERSION: ${{ needs.setup.outputs.version }}
+        FFMPEG_VERSION: ${{ matrix.ffmpeg }}
+      run: bash .github/ipk/archivczsk-package.sh out/player dist out/archivczsk-extracted
+    - name: Test extracted ZIP in its target location
+      run: |
+        set -eux
+        target=$(bash .github/ipk/archivczsk-path.sh "$ARCH")
+        sudo mkdir -p "$R$target"
+        sudo cp -a out/archivczsk-extracted/. "$R$target/"
+        sudo chroot "$R" /usr/bin/env ARCH="$ARCH" /bin/bash /w/.github/ipk/archivczsk-smoke.sh
+    - name: Keep the ZIP with the run
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: exteplayer3_${{ needs.setup.outputs.version }}_ffmpeg${{ matrix.ffmpeg }}_${{ matrix.label }}_archivczsk
+        path: dist/*.zip
+        if-no-files-found: error
+        retention-days: 30
+    - name: Keep the logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: archivczsk-logs-ffmpeg${{ matrix.ffmpeg }}-${{ matrix.label }}
+        path: |
+          out/player
+          !out/player/bundle
+        if-no-files-found: ignore
+        retention-days: 14

@@ -1750,6 +1750,14 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EXTEPLAYER_TERM_SOCKET` | stop socket, default `/tmp/.exteplayerterm.socket`, `""` off |
 
 Prebuilt packages (ipk, and deb for Dreambox OS) are on the [releases page](https://github.com/skyjet18/exteplayer3/releases).
+The manually run [ArchivCZSK release workflow](.github/workflows/archivczsk-release.yml)
+produces a flat ZIP for each selected architecture as a workflow artifact, without
+creating a GitHub release. Select `arches` (`all`, `both`, or one architecture);
+`version` selects a historical version on the default branch and `ref` can specify
+its source commit or branch. Extract each ZIP into its corresponding ArchivCZSK
+`tools_player_aarch64/bin`, `tools_player_armv7l/bin`, or `tools_player_mips/bin`
+directory. The player and FFmpeg are linked with that directory as a transitive
+RPATH; bundled third-party libraries without their own RPATH use it too.
 
 ---
 

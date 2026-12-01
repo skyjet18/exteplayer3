@@ -5,7 +5,7 @@
 #   /w/src/ffmpeg   source tree
 #   /opt/ffstage    installation (DESTDIR, prefix /usr)
 #   /w/out/ffmpeg   logs, config.h, the options used
-# environment: ARCH (armhf, mipsel or arm64)
+# environment: ARCH (armhf, mipsel or arm64), FF_RPATH, FF_FORCE_RPATH
 #
 # Differences to the line of the package:
 #   left out, cross compilation (this is a native build in the chroot):
@@ -35,6 +35,10 @@ OUT=/w/out/ffmpeg
 B=/b/ffmpeg
 STAGE=/opt/ffstage
 RPATH=${FF_RPATH:-/usr/lib/exteplayer3_deps}
+RPATH_TAG=""
+if [ "${FF_FORCE_RPATH:-0}" = 1 ]; then
+    RPATH_TAG="-Wl,--disable-new-dtags"
+fi
 J=$(nproc)
 rm -rf $OUT $B $STAGE
 mkdir -p $OUT $B $STAGE
@@ -70,7 +74,7 @@ esac
 ARGS=(--disable-stripping --enable-pic --enable-shared --enable-pthreads --enable-nonfree
       --cc="gcc $ARCHFLAGS" --arch=$FFARCH --target-os=linux
       --extra-cflags="-Os -pipe -feliminate-unused-debug-types $ARCHFLAGS -I/opt/deps/include -O2"
-      --extra-ldflags="-L/opt/deps/lib -Wl,-rpath-link,/opt/deps/lib -Wl,-O1 $HASHSTYLE -Wl,--as-needed -Wl,-rpath,$RPATH"
+      --extra-ldflags="-L/opt/deps/lib -Wl,-rpath-link,/opt/deps/lib -Wl,-O1 $HASHSTYLE -Wl,--as-needed $RPATH_TAG -Wl,-rpath,$RPATH"
       --prefix=/usr --disable-static --disable-runtime-cpudetect --enable-ffprobe
       --disable-altivec --disable-amd3dnow --disable-amd3dnowext --disable-mmx --disable-mmxext
       --disable-sse --disable-sse2 --disable-sse3 --disable-ssse3 --disable-sse4 --disable-sse42

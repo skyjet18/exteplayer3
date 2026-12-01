@@ -9,13 +9,14 @@
 #   /samples        test media, crt.pem of the HTTPS test server
 #   /w/out/player   bundle/ (bin/exteplayer3, lib/exteplayer3_deps/), logs,
 #                   smoke.txt
-# environment: ARCH (armhf, mipsel or arm64), HTTPS_PORT, PLAYER_SRC
+# environment: ARCH (armhf, mipsel or arm64), HTTPS_PORT, PLAYER_SRC,
+#              DEPS_RPATH, BUNDLE_REMOVE_FOREIGN_RPATH
 # Exit status 1 when compiling, bundling or a smoke test fails.
 set -u
 . /w/.github/ipk/versions.sh
 PLAYER_SRC=${PLAYER_SRC:-/w}
 # where the ipk installs the libraries; RPATH of the player and of FFmpeg
-DEPS_RPATH=/usr/lib/exteplayer3_deps
+DEPS_RPATH=${DEPS_RPATH:-/usr/lib/exteplayer3_deps}
 FF=/opt/ffstage
 OUT=/w/out/player
 BD=$OUT/bundle
@@ -146,14 +147,21 @@ chmod 755 $BD/bin/exteplayer3 $L/ffmpeg $L/ffprobe $L/lib*
 # as the OpenEmbedded packaging does
 strip --remove-section=.comment --remove-section=.note $BD/bin/exteplayer3 $L/ffmpeg $L/ffprobe
 strip --remove-section=.comment --remove-section=.note --strip-unneeded $L/lib*
-# RPATH of the bundled files: FFmpeg was linked with /usr/lib/exteplayer3_deps,
-# libraries that have another one get it replaced
+# FFmpeg is linked with DEPS_RPATH. Third-party libraries can have a build
+# path; the ArchivCZSK build removes it instead of rewriting it.
 LIBRPATH=$DEPS_RPATH
 for f in $L/*; do
     old=$(objdump -p "$f" | sed -n 's/^ *R\(UN\)\{0,1\}PATH *//p')
     [ -z "$old" ] && continue
     [ "$old" = "$LIBRPATH" ] && continue
-    chrpath -r "$LIBRPATH" "$f" > /dev/null 2>&1 || chrpath -d "$f" > /dev/null
+    if [ "${BUNDLE_REMOVE_FOREIGN_RPATH:-0}" = 1 ]; then
+        if ! chrpath -d "$f"; then
+            fail bundle "could not remove foreign RPATH from $(basename "$f")"
+            exit 1
+        fi
+    else
+        chrpath -r "$LIBRPATH" "$f" > /dev/null 2>&1 || chrpath -d "$f" > /dev/null
+    fi
     echo "$(basename "$f"): RPATH $old -> $(objdump -p "$f" | sed -n 's/^ *R\(UN\)\{0,1\}PATH *//p')"
 done
 cp /opt/deps/VERSIONS $L/../exteplayer3_deps.versions 2> /dev/null
