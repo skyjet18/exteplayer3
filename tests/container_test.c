@@ -372,9 +372,41 @@ static void bitrate_bytes_case(void)
     bitrate_have_video = bitrate_have_audio = 0;
 }
 
+/* MPEG-TS stream_type 0x11 whose codec the short probe lost: set to AAC LATM;
+ * other streams and other containers are left alone */
+static void latm_codec_case(void)
+{
+    AVFormatContext *av = avformat_alloc_context();
+    AVStream *lost, *other;
+
+    assert(av);
+    av->iformat = av_find_input_format("mpegts");
+    assert(av->iformat);
+    lost = avformat_new_stream(av, NULL);
+    other = avformat_new_stream(av, NULL);
+    assert(lost && other);
+    lost->codecpar->codec_tag = 0x11;
+    other->codecpar->codec_tag = 0x06;
+    mpegts_latm_codec_fix(av);
+    assert(lost->codecpar->codec_id == AV_CODEC_ID_AAC_LATM);
+    assert(lost->codecpar->codec_type == AVMEDIA_TYPE_AUDIO);
+    assert(other->codecpar->codec_id == AV_CODEC_ID_NONE);
+
+    lost->codecpar->codec_id = AV_CODEC_ID_NONE;
+    av->iformat = av_find_input_format("matroska");
+    if (av->iformat)
+    {
+        mpegts_latm_codec_fix(av);
+        assert(lost->codecpar->codec_id == AV_CODEC_ID_NONE);
+    }
+    av->iformat = NULL;
+    avformat_free_context(av);
+}
+
 int main(void)
 {
     CustomIOCtx_t io = {0};
+    latm_codec_case();
     header_channels_case();
     bitrate_bytes_case();
     ac4_pcm_case();
