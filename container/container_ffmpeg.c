@@ -425,29 +425,110 @@ static int32_t flv2mpeg4_converter = 0;
 /* MISC Functions                */
 /* ***************************** */
 
-static void ffmpeg_silen_callback(void *avcl, int level, const char *fmt, va_list vl)
+/* A copy of text for a {"log":...} line: the query of every URL left out
+ * (tokens, signatures), quotes and backslashes escaped, no control
+ * characters, the line end taken off. */
+static void ffmpeg_log_note_text(char *out, size_t size, const char *in)
 {
-    return;
+    size_t n = 0;
+    int in_query = 0;
+
+    for (; *in && n + 2 < size; in++)
+    {
+        unsigned char c = (unsigned char)*in;
+        if (in_query)
+        {
+            if (c == ' ' || c == '\'' || c == '"' || c == '\n')
+                in_query = 0;
+            else
+                continue;
+        }
+        if (c == '?' )
+        {
+            in_query = 1;
+            continue;
+        }
+        if (c < 0x20)
+            continue;
+        if (c == '"' || c == '\\')
+            out[n++] = '\\';
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
 }
 
-/* AV_DEBUG_LEVEL with -L LOG_TIME:1: FFmpeg's lines as its default callback
- * writes them, each line starting with the local time. With the verbose
- * level (40) the http and tcp lines ("Starting connection attempt",
- * "Successfully connected", the requests, every opened segment) then show
- * where the time of a slow segment went. */
-static void ffmpeg_time_log_callback(void *avcl, int level, const char *fmt, va_list vl)
+/* An HTTP error or a segment that could not be opened, also without the
+ * debug levels: one {"log":...} line on stdout, with the last URL FFmpeg
+ * opened (without its query). The same text at most once in 5 s. */
+static void ffmpeg_log_note(int level, const char *line)
+{
+    static char opened[256];
+    static char last[512];
+    static int64_t last_ms;
+    char text[512];
+    struct timespec now;
+    int64_t now_ms;
+    const char *start, *quote;
+
+    /* "[hls @ 0x...] Opening '<url>' for reading" */
+    if ((start = strstr(line, "Opening '")) && (quote = strchr(start + 9, '\'')))
+    {
+        size_t len = (size_t)(quote - (start + 9));
+        if (len >= sizeof(opened))
+            len = sizeof(opened) - 1;
+        memcpy(opened, start + 9, len);
+        opened[len] = '\0';
+        return;
+    }
+    if (level > AV_LOG_WARNING ||
+        !(strstr(line, "HTTP error") || strstr(line, "Failed to open segment") ||
+          strstr(line, "Failed to open fragment") || strstr(line, "Failed to open an initialization section") ||
+          strstr(line, "Unable to open")))
+        return;
+    ffmpeg_log_note_text(text, sizeof(text), line);
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    if (!strcmp(text, last) && now_ms - last_ms < 5000)
+        return;
+    snprintf(last, sizeof(last), "%s", text);
+    last_ms = now_ms;
+    if (opened[0])
+    {
+        char url[300];
+        ffmpeg_log_note_text(url, sizeof(url), opened);
+        printf("{\"log\":\"ffmpeg: %s (last opened: %s)\"}\n", text, url);
+    }
+    else
+        printf("{\"log\":\"ffmpeg: %s\"}\n", text);
+    fflush(stdout);
+}
+
+/* The log callback of FFmpeg:
+ * - with AV_DEBUG_LEVEL its lines up to that level on stderr, as the default
+ *   callback writes them; with -L LOG_TIME each line starts with the time,
+ *   and at the verbose level (40) the http and tcp lines ("Starting
+ *   connection attempt", "Successfully connected", the requests, every
+ *   opened segment) show where the time of a slow segment went;
+ * - its warnings and errors in the ring of the last lines (log_ring_add());
+ * - HTTP errors and segments that could not be opened as {"log":...}. */
+static void ffmpeg_log_callback(void *avcl, int level, const char *fmt, va_list vl)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static int print_prefix = 1;
     char line[1024];
     int line_start;
+    int show = AV_DEBUG_LEVEL > 0 && level <= av_log_get_level();
 
-    if (level > av_log_get_level())
+    if (!show && level > AV_LOG_INFO)
         return;
     pthread_mutex_lock(&lock);
     line_start = print_prefix;
     av_log_format_line2(avcl, level, fmt, vl, line, sizeof(line), &print_prefix);
-    fprintf(stderr, "%s%s", line_start ? log_time_prefix() : "", line);
+    if (show)
+        fprintf(stderr, "%s%s", line_start ? log_time_prefix() : "", line);
+    if (level <= AV_LOG_WARNING)
+        log_ring_add("ffmpeg: %s", line);
+    ffmpeg_log_note(level, line);
     pthread_mutex_unlock(&lock);
 }
 
@@ -6340,13 +6421,10 @@ int32_t container_ffmpeg_init(Context_t *context, PlayFiles_t *playFilesNames)
     if(AV_DEBUG_LEVEL > 0)
     {
         av_log_set_level( AV_DEBUG_LEVEL );
-        if (LOG_TIME)
-            av_log_set_callback(ffmpeg_time_log_callback);
     }
-    else
-    {
-        av_log_set_callback( ffmpeg_silen_callback );
-    }
+    /* without AV_DEBUG_LEVEL nothing of FFmpeg is printed, as before, apart
+     * from the {"log":...} lines of ffmpeg_log_note() */
+    av_log_set_callback(ffmpeg_log_callback);
 
     __atomic_store_n(&context->playback->abortRequested, 0, __ATOMIC_RELEASE);
     int32_t res = container_ffmpeg_init_av_context(context, playFilesNames->szFirstFile, playFilesNames->iFirstFileSize, \

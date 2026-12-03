@@ -1617,7 +1617,35 @@ stdout and ends the player with exit code 1.
 | `-4 0\|1` | FLV to MPEG-4 Part 2 converter off/on (builds with `HAVE_FLV2MPEG4_CONVERTER`, as the BitBake recipe) |
 | `-C` | no cache of the track lists |
 | `-p value` | nice value of the process |
-| `-L NAME:LEVEL` | debug level, may be repeated, e.g. `-L FFMPEG_DEBUG_LEVEL:10 -L FFMPEG_SILENT:0`; the names are in `tools/debug.c`. `-L LOG_TIME:1` starts every debug line with the local time (`HH:MM:SS.mmm`), also FFmpeg's own lines with `-L AV_DEBUG_LEVEL:40`, whose http and tcp lines then show where the time of a slow segment went (connection, request, segment) |
+| `-L NAME:LEVEL` | debug level, may be repeated, e.g. `-L FFMPEG_DEBUG_LEVEL:10 -L FFMPEG_SILENT:0`; the names are in `tools/debug.c`; `-L LOG_TIME:1` / `-L LOG_TIME:2`, see [Logs for bug reports](#-logs-for-bug-reports) |
+
+### 🩺 Logs for bug reports
+
+- **Time of every line:** `-L LOG_TIME:1` starts every debug line with the
+  local time (`HH:MM:SS.mmm`), `-L LOG_TIME:2` with the seconds since the
+  start of the system like the kernel log (`[ 1234.567890]`), so player and
+  driver lines (`dmesg`: `cpfa err`, `AUDIO_*`) can be laid side by side.
+  With `-L AV_DEBUG_LEVEL:40` FFmpeg's own lines get it too: its http and
+  tcp lines then show where the time of a slow segment went (connection,
+  request, segment).
+- **Start summary** (with `LOG_TIME` printed): player and FFmpeg version,
+  box type and model, `/proc/stb/audio/ac3`, the `EP3_*` environment and the
+  arguments (options as they are, URLs without their query, other values as
+  `...`, so headers, cookies and keys stay out).
+- **Status line** every 5 s while playing (with `LOG_TIME` printed):
+  position, last PTS read, bytes read of the video and audio track, paused
+  or seeking.
+- **HTTP errors** and segments that could not be opened, also without any
+  debug level, as one line `{"log":"ffmpeg: HTTP error 403 Forbidden (last
+  opened: https://host/path/seg12.ts)"}` (the URL without its query, the
+  same text at most once in 5 s).
+- **The last lines:** the player keeps its last 200 lines in memory, also
+  of the levels that are off: every error line, every printed debug line,
+  FFmpeg's warnings and errors, its messages (not the `J`/`BR` answers),
+  the start summary and the status lines. They are written to
+  `/tmp/exteplayer3_last.log` at the end of the process and when a crash
+  signal (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`) ends it, so a
+  report can carry them without a debug run.
 
 ---
 

@@ -1,10 +1,22 @@
 #include <stdio.h>
+#include <stdarg.h>
 /* -L LOG_TIME:1: every debug line, and every FFmpeg line with AV_DEBUG_LEVEL, starts with the local time
- * "HH:MM:SS.mmm "; log_time_prefix() is "" without it */
+ * "HH:MM:SS.mmm "; -L LOG_TIME:2 with the seconds since the start of the system, as the kernel log (dmesg)
+ * "[ 1234.567890] "; log_time_prefix() is "" without it */
 extern int LOG_TIME;
 const char *log_time_prefix(void);
-#define log_error(silent, fmt, x...) do { if(!(*silent)) printf("%s[%s:%s] " fmt, log_time_prefix(), __FILE__, __FUNCTION__, ## x); } while (0)
-#define log_printf(maxlevel, level, fmt, x...) do { if (*maxlevel >= level) printf("%s[%s:%s] " fmt, log_time_prefix(), __FILE__, __FUNCTION__, ## x); } while (0)
+/* One log line: printed when print is set, kept in the ring of the last lines in any case */
+void log_write(int print, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+/* The ring of the last lines: written to /tmp/exteplayer3_last.log at the end of the process and by the
+ * crash handler */
+void log_ring_add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_ring_addv(const char *fmt, va_list vl);
+void log_ring_dump(const char *reason);
+void log_ring_set_path(const char *path);
+void log_ring_install_crash_handler(void);
+/* error lines go to the ring also when the module is silent */
+#define log_error(silent, fmt, x...) log_write(!(*silent), "[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x)
+#define log_printf(maxlevel, level, fmt, x...) do { if (*maxlevel >= level) log_write(1, "[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x); } while (0)
 int set_log_level(const char *level_str);
 
 extern int AV_DEBUG_LEVEL;

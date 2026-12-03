@@ -257,6 +257,10 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
     tests/fallback_framerate_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/fallback_framerate"
 timeout 20 "$tmp/fallback_framerate"
+# -L LOG_TIME and the ring of the last lines.
+$cc -g -fsanitize=address,undefined -Wall -Iinclude -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
+    tests/log_ring_test.c tools/debug.c -pthread -o "$tmp/log_ring"
+(cd "$tmp" && timeout 20 ./log_ring)
 for test in subtitle writers buffering_chunk progressive; do
     sources="tests/${test}_test.c tools/debug.c"
     sanitizers=undefined
