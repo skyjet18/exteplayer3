@@ -880,6 +880,37 @@ static void hevc_hdr_update(Context_t *context, AVStream *stream, const AVPacket
     }
 }
 
+/* MPEG-TS stream_type 0x11 is AAC in LATM (ISO/IEC 13818-1). FFmpeg with
+ * the LOAS demuxer leaves its codec to probing. With the short analysis of
+ * a live stream the probe of such a track can end inside
+ * avformat_find_stream_info() only at its final flush (one PES packet, score
+ * 25): the probed codec goes to the stream and is then overwritten by the
+ * not updated codec context, codec none, type unknown, for good. The track
+ * is not added and the demuxer hands over whole PES packets of it.
+ * Seen on DVB-T2 Prima (CZ) via TVheadend: main audio 0xfca lost, only the
+ * audio description track 0xfcb played. With the codec set the parser of
+ * FFmpeg splits the PES into LOAS frames as for any LATM track. */
+static void mpegts_latm_codec_fix(AVFormatContext *avContext)
+{
+    uint32_t i;
+    if (!avContext || !avContext->iformat || strcmp(avContext->iformat->name, "mpegts"))
+        return;
+    for (i = 0; i < avContext->nb_streams; i++)
+    {
+        AVStream *stream = avContext->streams[i];
+        AVCodecParameters *par = get_codecpar(stream);
+        if (par->codec_id == AV_CODEC_ID_NONE && par->codec_tag == 0x11 &&
+            (par->codec_type == AVMEDIA_TYPE_UNKNOWN || par->codec_type == AVMEDIA_TYPE_DATA ||
+             par->codec_type == AVMEDIA_TYPE_AUDIO))
+        {
+            par->codec_type = AVMEDIA_TYPE_AUDIO;
+            par->codec_id = AV_CODEC_ID_AAC_LATM;
+            ffmpeg_printf(1, "stream %d (pid 0x%x): MPEG-TS type 0x11 without codec after the probe, set to AAC LATM\n",
+                          stream->index, stream->id);
+        }
+    }
+}
+
 /* The track ID of a stream. AVStream.id belongs to the demuxer, which may
  * find the stream of a packet by it (FLV: the track number, 0 for every
  * stream of a file without multitrack), so it is read here, never changed.
@@ -5949,6 +5980,8 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
         return open_stalled(AVIdx, "stream info");
     }
     read_stall_disarm();
+
+    mpegts_latm_codec_fix(avContextTab[AVIdx]);
 
 #ifdef USE_CUSTOM_IO
     /* opened: from here on the plain read function, as without the wait */
