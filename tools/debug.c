@@ -4,6 +4,26 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <libavutil/log.h>
+#include <sys/time.h>
+#include <time.h>
+
+int LOG_TIME = 0;
+
+const char *log_time_prefix(void)
+{
+	/* per thread: the demuxer, the writers and the command loop log at once */
+	static __thread char prefix[32];
+	struct timeval now;
+	struct tm local;
+
+	if (!LOG_TIME)
+		return "";
+	gettimeofday(&now, NULL);
+	localtime_r(&now.tv_sec, &local);
+	snprintf(prefix, sizeof(prefix), "%02d:%02d:%02d.%03d ", local.tm_hour, local.tm_min, local.tm_sec,
+	         (int)(now.tv_usec / 1000));
+	return prefix;
+}
 
 int AV_DEBUG_LEVEL = 0;
 int FFMPEG_DEBUG_LEVEL = 0;
@@ -77,6 +97,7 @@ struct log_map
 	int *level;
 } log_mapping[] =
 {
+	{ "LOG_TIME", &LOG_TIME },
 	{ "AV_DEBUG_LEVEL", &AV_DEBUG_LEVEL },
 	{ "FFMPEG_DEBUG_LEVEL", &FFMPEG_DEBUG_LEVEL },
 	{ "FFMPEG_SILENT", &FFMPEG_SILENT },
