@@ -4,8 +4,12 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <libavutil/log.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 
 int LOG_TIME = 0;
 
@@ -14,8 +18,16 @@ const char *log_time_prefix(void)
 	/* per thread: the demuxer, the writers and the command loop log at once */
 	static __thread char prefix[32];
 	struct timeval now;
+	struct timespec up;
 	struct tm local;
 
+	if (LOG_TIME == 2)
+	{
+		/* the clock of the kernel log (dmesg): seconds since the start */
+		clock_gettime(CLOCK_MONOTONIC, &up);
+		snprintf(prefix, sizeof(prefix), "[%5ld.%06ld] ", (long)up.tv_sec, (long)(up.tv_nsec / 1000));
+		return prefix;
+	}
 	if (!LOG_TIME)
 		return "";
 	gettimeofday(&now, NULL);
@@ -23,6 +35,154 @@ const char *log_time_prefix(void)
 	snprintf(prefix, sizeof(prefix), "%02d:%02d:%02d.%03d ", local.tm_hour, local.tm_min, local.tm_sec,
 	         (int)(now.tv_usec / 1000));
 	return prefix;
+}
+
+/* The last lines, also of the debug levels that are off: every error line
+ * (log_error, printed or silent), every printed debug line, the FFmpeg
+ * warnings and errors and the status lines. Written to LOG_RING_PATH at the
+ * end of the process and when it is ended by a crash signal. */
+#define LOG_RING_LINES 200
+#define LOG_RING_WIDTH 256
+static char log_ring[LOG_RING_LINES][LOG_RING_WIDTH];
+static unsigned int log_ring_count; /* lines added in all */
+static pthread_mutex_t log_ring_lock = PTHREAD_MUTEX_INITIALIZER;
+static const char *log_ring_path = "/tmp/exteplayer3_last.log";
+
+void log_ring_set_path(const char *path)
+{
+	log_ring_path = path;
+}
+
+void log_ring_addv(const char *fmt, va_list vl)
+{
+	char line[LOG_RING_WIDTH];
+	struct timespec up;
+	int len;
+	size_t n;
+
+	clock_gettime(CLOCK_MONOTONIC, &up);
+	len = snprintf(line, sizeof(line), "[%5ld.%03ld] ", (long)up.tv_sec, (long)(up.tv_nsec / 1000000));
+	if (len < 0 || len >= (int)sizeof(line))
+		len = 0;
+	vsnprintf(line + len, sizeof(line) - len, fmt, vl);
+	n = strlen(line);
+	while (n > (size_t)len && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+		line[--n] = '\0';
+	if (n == (size_t)len)
+		return;
+	pthread_mutex_lock(&log_ring_lock);
+	memcpy(log_ring[log_ring_count % LOG_RING_LINES], line, n + 1);
+	log_ring_count++;
+	pthread_mutex_unlock(&log_ring_lock);
+}
+
+void log_ring_add(const char *fmt, ...)
+{
+	va_list vl;
+	va_start(vl, fmt);
+	log_ring_addv(fmt, vl);
+	va_end(vl);
+}
+
+void log_write(int print, const char *fmt, ...)
+{
+	char buf[1024];
+	char *line = buf;
+	va_list vl;
+	int len;
+
+	va_start(vl, fmt);
+	len = vsnprintf(buf, sizeof(buf), fmt, vl);
+	va_end(vl);
+	if (len < 0)
+		return;
+	if ((size_t)len >= sizeof(buf) && print)
+	{
+		/* a long line (URLs, headers) is printed whole */
+		line = malloc((size_t)len + 1);
+		if (line)
+		{
+			va_start(vl, fmt);
+			vsnprintf(line, (size_t)len + 1, fmt, vl);
+			va_end(vl);
+		}
+		else
+			line = buf;
+	}
+	if (print)
+		printf("%s%s", log_time_prefix(), line);
+	log_ring_add("%s", line);
+	if (line != buf)
+		free(line);
+}
+
+/* async-signal-safe: write() only, no lock (the crash handler) */
+static void log_ring_write_lines(int fd)
+{
+	unsigned int count = log_ring_count;
+	unsigned int i = count > LOG_RING_LINES ? count - LOG_RING_LINES : 0;
+	ssize_t unused = 0;
+
+	for (; i < count; i++)
+	{
+		const char *line = log_ring[i % LOG_RING_LINES];
+		unused = write(fd, line, strlen(line));
+		unused = write(fd, "\n", 1);
+	}
+	(void)unused;
+}
+
+void log_ring_dump(const char *reason)
+{
+	char head[160];
+	int fd, len;
+	ssize_t unused = 0;
+
+	pthread_mutex_lock(&log_ring_lock);
+	fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd >= 0)
+	{
+		len = snprintf(head, sizeof(head), "exteplayer3: the last %u lines, %s\n",
+		               log_ring_count > LOG_RING_LINES ? LOG_RING_LINES : log_ring_count, reason);
+		if (len > 0)
+			unused = write(fd, head, (size_t)len < sizeof(head) ? (size_t)len : sizeof(head) - 1);
+		log_ring_write_lines(fd);
+		close(fd);
+	}
+	pthread_mutex_unlock(&log_ring_lock);
+	(void)unused;
+}
+
+static void log_ring_crash(int sig)
+{
+	static const char head[] = "exteplayer3: the last lines, ended by a crash signal (see the kernel log)\n";
+	int fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	ssize_t unused = 0;
+
+	if (fd >= 0)
+	{
+		unused = write(fd, head, sizeof(head) - 1);
+		log_ring_write_lines(fd);
+		close(fd);
+	}
+	(void)unused;
+	(void)sig;
+	/* SA_RESETHAND: the default action ends the process when the fault
+	 * comes again (SIGSEGV, SIGBUS, SIGFPE, SIGILL) or abort() raises again */
+}
+
+void log_ring_install_crash_handler(void)
+{
+	static const int signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+	struct sigaction sa;
+	size_t i;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = log_ring_crash;
+	sa.sa_flags = SA_RESETHAND;
+	sigemptyset(&sa.sa_mask);
+	for (i = 0; i < sizeof(signals) / sizeof(signals[0]); i++)
+		sigaction(signals[i], &sa, NULL);
 }
 
 int AV_DEBUG_LEVEL = 0;

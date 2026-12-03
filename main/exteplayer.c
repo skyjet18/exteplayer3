@@ -50,6 +50,7 @@
 #include "misc.h"
 
 #include "debug.h"
+#include <libavutil/avutil.h>
 
 #define DUMP_BOOL(x) 0 == x ? "false"  : "true"
 
@@ -180,6 +181,14 @@ void E2iSendMsg(const char *format, ...)
     va_start(args, format);
     vfprintf(stderr, format, args);
     va_end(args);
+    /* the messages in the last lines too, not the answers to the position
+     * and byte counter polls (every second) */
+    if (strncmp(format, "{\"J\"", 4) && strncmp(format, "{\"BR\"", 5))
+    {
+        va_start(args, format);
+        log_ring_addv(format, args);
+        va_end(args);
+    }
 }
 
 /* enigma2 follows the video of players outside its services here, e.g. for
@@ -434,6 +443,120 @@ static volatile sig_atomic_t g_stopSignal = 0;
 static pid_t g_parentPid = 0;
 static sigset_t g_stopSignals;
 
+/* ---- log aids: the start summary, the status line, the last lines ---- */
+
+static void LogReadFirstLine(const char *path, char *buf, size_t size)
+{
+    FILE *f = fopen(path, "r");
+
+    buf[0] = '\0';
+    if (!f)
+        return;
+    if (!fgets(buf, (int)size, f))
+        buf[0] = '\0';
+    fclose(f);
+    buf[strcspn(buf, "\r\n")] = '\0';
+}
+
+static const char *LogStbName(void)
+{
+    switch (GetSTBType())
+    {
+    case STB_DREAMBOX:   return "dreambox";
+    case STB_VUPLUS:     return "vuplus";
+    case STB_HISILICON:  return "hisilicon";
+    case STB_GTXCOMBO:   return "gtxcombo";
+    case STB_UNKNOWN:    return "unknown";
+    default:             return "other";
+    }
+}
+
+static void LogAppend(char *buf, size_t size, size_t *len, const char *text, size_t n)
+{
+    if (*len + 1 >= size)
+        return;
+    if (n > size - 1 - *len)
+        n = size - 1 - *len;
+    memcpy(buf + *len, text, n);
+    *len += n;
+    buf[*len] = '\0';
+}
+
+/* One line at the start: player and FFmpeg version, box, audio output mode,
+ * the EP3_* environment and the arguments (options as they are, URLs
+ * without their query, other values as "..." - headers, cookies and keys
+ * stay out). In the last lines always, printed with -L LOG_TIME. */
+static void LogStartSummary(int argc, char *argv[])
+{
+    extern char **environ;
+    char model[64], ac3[32], line[1536];
+    size_t len = 0;
+    int i;
+
+    LogReadFirstLine("/proc/stb/info/vumodel", model, sizeof(model));
+    if (!model[0])
+        LogReadFirstLine("/proc/stb/info/model", model, sizeof(model));
+    if (!model[0])
+        LogReadFirstLine("/proc/stb/info/boxtype", model, sizeof(model));
+    LogReadFirstLine("/proc/stb/audio/ac3", ac3, sizeof(ac3));
+    len = (size_t)snprintf(line, sizeof(line), "start: exteplayer3 %d, FFmpeg %s, box %s %s, ac3 %s, env",
+                           EXTEPLAYER3_VERSION, av_version_info(), LogStbName(), model[0] ? model : "-",
+                           ac3[0] ? ac3 : "-");
+    if (len >= sizeof(line))
+        len = sizeof(line) - 1;
+    for (i = 0; environ && environ[i]; i++)
+    {
+        if (!strncmp(environ[i], "EP3_", 4))
+        {
+            LogAppend(line, sizeof(line), &len, " ", 1);
+            LogAppend(line, sizeof(line), &len, environ[i], strlen(environ[i]));
+        }
+    }
+    LogAppend(line, sizeof(line), &len, ", args", 6);
+    for (i = 1; i < argc; i++)
+    {
+        const char *arg = argv[i];
+        LogAppend(line, sizeof(line), &len, " ", 1);
+        if (arg[0] == '-')
+            LogAppend(line, sizeof(line), &len, arg, strcspn(arg, "="));
+        else if (strstr(arg, "://"))
+            LogAppend(line, sizeof(line), &len, arg, strcspn(arg, "?#"));
+        else
+            LogAppend(line, sizeof(line), &len, "...", 3);
+    }
+    log_write(LOG_TIME != 0, "[main] %s\n", line);
+}
+
+/* Every 5 s while playing: position, last PTS read, bytes read of the video
+ * and audio track, paused/seeking. In the last lines always, printed with
+ * -L LOG_TIME. */
+static void LogStatus(void)
+{
+    static int64_t nextMs;
+    struct timespec now;
+    int64_t nowMs, pts = -1, lastPts = -1, vbytes = -1, abytes = -1;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    nowMs = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    if (nowMs < nextMs || !g_player || !g_player->playback || !g_player->playback->isPlaying)
+        return;
+    nextMs = nowMs + 5000;
+    if (g_player->playback->Command(g_player, PLAYBACK_PTS, &pts) != 0)
+        pts = -1;
+    if (g_player->container && g_player->container->selectedContainer &&
+        g_player->container->selectedContainer->Command(g_player->container, CONTAINER_LAST_PTS, &lastPts) != 0)
+        lastPts = -1;
+    container_ffmpeg_get_bitrate_bytes(&vbytes, &abytes);
+    log_write(LOG_TIME != 0, "[main] status: position %"PRId64" ms, last read %"PRId64" ms, bytes v %"PRId64" a %"PRId64"%s%s\n",
+              pts >= 0 ? pts / 90 : -1, lastPts >= 0 ? lastPts / 90 : -1, vbytes, abytes,
+              g_player->playback->isPaused ? ", paused" : "", g_player->playback->isSeeking ? ", seeking" : "");
+}
+
+static void LogRingAtExit(void)
+{
+    log_ring_dump("end of the process");
+}
+
 static void StopSignalsBlock(void)
 {
     sigemptyset(&g_stopSignals);
@@ -467,6 +590,7 @@ static void StopSignalExit(int code)
         result = LINUXDVB_FALLBACK_NOT_STARTED;
     printf("DVB cleanup before the exit: %s\n", results[result]);
     fflush(stdout);
+    log_ring_dump("ended after a stop signal");
     _exit(code);
 }
 
@@ -1977,6 +2101,9 @@ int main(int argc, char* argv[])
 
     /* before any thread is started, so that every thread inherits the mask */
     StopSignalsBlock();
+    /* the last lines go to /tmp/exteplayer3_last.log at the end and at a crash */
+    log_ring_install_crash_handler();
+    atexit(LogRingAtExit);
 
     /* inform client that we can handle additional commands */
     /* start: the option --start <seconds> is known */
@@ -2098,6 +2225,8 @@ int main(int argc, char* argv[])
 #endif
 
     ffmpeg_av_dict_set("fake_last_subtitle", "1", 0);
+
+    LogStartSummary(argc, argv);
 
     /* FFmpeg 9 verifies https certificates by default. Images
      * whose CA bundle is not where the OpenSSL of the build looks (VTi:
@@ -2287,6 +2416,7 @@ int main(int argc, char* argv[])
         {
             free(g_player);
         }
+        log_ring_add("[main] the open failed (exit code 10)");
         return 10;
     }
     
@@ -2365,6 +2495,7 @@ int main(int argc, char* argv[])
                     continue;
                 }
                 /* wait for data - max 1s, 20 ms while a DD+ restart is close */
+                LogStatus();
                 kbhit(1 == eac3Restart ? 20 : 1000);
                 continue;
             }
@@ -2701,6 +2832,7 @@ int main(int argc, char* argv[])
              * g_player and FFmpeg: no free, and no exit handlers beside it. */
             fflush(stdout);
             fflush(stderr);
+            log_ring_dump("the play thread had not ended");
             _exit(0);
         }
         free(g_player);
