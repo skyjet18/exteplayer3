@@ -1946,6 +1946,9 @@ the DreamOS build; taken over here directly)
 - AC-3 and E-AC-3 that are not at 48 kHz encoded to AC-3 at 48 kHz on a
   Dreambox (`EP3_AC3_48K`):
   [e1eef5a](https://github.com/Blacker91/exteplayer3-dreamos/commit/e1eef5a).
+- MPEG-TS stream_type 0x11 whose codec the short live probe lost is set to
+  AAC LATM (DVB-T2 Prima/Nova via Tvheadend without sound):
+  [409e192](https://github.com/Blacker91/exteplayer3-dreamos/commit/409e192).
 
 **OpenVisionE2 / WXbet** ([OpenVisionE2/exteplayer3](https://github.com/OpenVisionE2/exteplayer3))
 
