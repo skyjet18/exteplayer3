@@ -430,6 +430,27 @@ static void ffmpeg_silen_callback(void *avcl, int level, const char *fmt, va_lis
     return;
 }
 
+/* AV_DEBUG_LEVEL with -L LOG_TIME:1: FFmpeg's lines as its default callback
+ * writes them, each line starting with the local time. With the verbose
+ * level (40) the http and tcp lines ("Starting connection attempt",
+ * "Successfully connected", the requests, every opened segment) then show
+ * where the time of a slow segment went. */
+static void ffmpeg_time_log_callback(void *avcl, int level, const char *fmt, va_list vl)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static int print_prefix = 1;
+    char line[1024];
+    int line_start;
+
+    if (level > av_log_get_level())
+        return;
+    pthread_mutex_lock(&lock);
+    line_start = print_prefix;
+    av_log_format_line2(avcl, level, fmt, vl, line, sizeof(line), &print_prefix);
+    fprintf(stderr, "%s%s", line_start ? log_time_prefix() : "", line);
+    pthread_mutex_unlock(&lock);
+}
+
 void sel_program_id_set(const int32_t val)
 {
     g_sel_program_id = val;
@@ -6352,6 +6373,8 @@ int32_t container_ffmpeg_init(Context_t *context, PlayFiles_t *playFilesNames)
     if(AV_DEBUG_LEVEL > 0)
     {
         av_log_set_level( AV_DEBUG_LEVEL );
+        if (LOG_TIME)
+            av_log_set_callback(ffmpeg_time_log_callback);
     }
     else
     {

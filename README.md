@@ -1617,7 +1617,7 @@ stdout and ends the player with exit code 1.
 | `-4 0\|1` | FLV to MPEG-4 Part 2 converter off/on (builds with `HAVE_FLV2MPEG4_CONVERTER`, as the BitBake recipe) |
 | `-C` | no cache of the track lists |
 | `-p value` | nice value of the process |
-| `-L NAME:LEVEL` | debug level, may be repeated, e.g. `-L FFMPEG_DEBUG_LEVEL:10 -L FFMPEG_SILENT:0`; the names are in `tools/debug.c` |
+| `-L NAME:LEVEL` | debug level, may be repeated, e.g. `-L FFMPEG_DEBUG_LEVEL:10 -L FFMPEG_SILENT:0`; the names are in `tools/debug.c`. `-L LOG_TIME:1` starts every debug line with the local time (`HH:MM:SS.mmm`), also FFmpeg's own lines with `-L AV_DEBUG_LEVEL:40`, whose http and tcp lines then show where the time of a slow segment went (connection, request, segment) |
 
 ---
 
