@@ -243,21 +243,24 @@ static bool thread_gone(void)
 int test_printf(const char *format, ...)
 {
     va_list arguments;
+    char text[1024];
     int result;
-    if (hold_exit && strstr(format, "] EXIT\n"))
+    /* the printed text: the log macros pass the line as an argument */
+    va_start(arguments, format);
+    result = vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    if (hold_exit && strstr(text, "] EXIT\n"))
     {
         hold_exit = 0;
         sem_post(&held);
         sem_wait(&resume);
     }
-    if (hold_created && strstr(format, "Created thread"))
+    if (hold_created && strstr(text, "Created thread"))
     {
         hold_created = 0;
         wait_for(thread_gone, "the buffering thread has not ended with the playback\n");
     }
-    va_start(arguments, format);
-    result = vprintf(format, arguments);
-    va_end(arguments);
+    fputs(text, stdout);
     return result;
 }
 

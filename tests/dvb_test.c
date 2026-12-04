@@ -181,12 +181,15 @@ static int messages;
 int test_printf(const char *format, ...)
 {
     va_list arguments;
+    char text[1024];
     int result;
-    if (counted && strstr(format, counted))
-        messages++;
+    /* the printed text: the log macros pass the line as an argument */
     va_start(arguments, format);
-    result = vprintf(format, arguments);
+    result = vsnprintf(text, sizeof(text), format, arguments);
     va_end(arguments);
+    if (counted && strstr(text, counted))
+        messages++;
+    fputs(text, stdout);
     return result;
 }
 
