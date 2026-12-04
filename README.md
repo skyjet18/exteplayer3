@@ -642,6 +642,15 @@ connection from the end of the stream. The end of the input itself sends no
 `FF_ERROR`, as before; neither does the `-v` live TS mode, which restarts the
 source, nor a stop by `q`.
 
+HTTP(S) inputs are opened with FFmpeg's `reconnect` option, in the `-v` live
+TS mode also with `reconnect_at_eof` and `reconnect_streamed`. Each time
+FFmpeg's http input opens its connection again (its warning
+`Will reconnect at <offset> in <n> second(s)`), the player sends
+`{"reconnect":{"at":<offset>,"delay":<n>}}`, without any debug level, so a
+front end can see it: a server that ignores the byte range starts a
+stream that is not seekable again at byte 0, and the position alone does not
+show that. HLS and DASH segments are http inputs of their own and send it too.
+
 A local input that cannot be opened sends `FF_ERROR` with the error of
 `fopen()` (for example `{"FF_ERROR":{"msg":"No such file or directory","code":-2}}`)
 before `PLAYBACK_OPEN` with a negative `sts` and exit code 10, as inputs that
@@ -1697,6 +1706,7 @@ All messages are single lines on stderr.
 | `PLAYBACK_OPEN` | after the open: `OutputName`, `file`, `sts` (negative: failed, exit code 10) |
 | `OUTPUT_OPEN`, `PLAYBACK_PLAY` | start of the playback, then `v_c`, `a_l`, `a_c`, `s_l`, `s_c` (`a_s`, `s_s` with `-t`, `-9`), `c_l` |
 | `FF_ERROR` | `msg`, `code`: open or read error, see [HTTP input](#-http-input-hls-options-and-stall-limits); `"code":-13` with `No key for KID <kid> (video)` before the stop of a video without a key |
+| `reconnect` | `at`, `delay`: FFmpeg's http input opens its connection again at byte `at` after `delay` seconds, see [HTTP input](#-http-input-hls-options-and-stall-limits) |
 | `a_l`, `a_c`, `s_l`, `s_c`, `v_l`, `v_c`, `v_e` | tracks, see [Adaptive playback and metadata](#-adaptive-playback-and-metadata) |
 | | audio `a_l`/`a_c`: `id`, `e`, `n`, `c`, `d`, `t`, `sr`, `br`, `cl`, `bps`; subtitles `s_l`/`s_c`: `id`, `e`, `n`, `f`, `t`; `v_c`: `id`, `e`, `n`, `w`, `h`, `f`, `p`, `an`, `ad`, `hdr`, `pr`, `bd`, `br`, `dv`, `cr`, `tc`; `v_l` entries: `id`, `e`, `n`, `pr`, `bd`, `br`, `dv`, `cr`, `tc` |
 | `c_l` | chapters: `{"c_l":[{"id","s","e","t"}]}` (ms), see [Chapters](#-chapters) |
