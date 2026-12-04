@@ -5,18 +5,21 @@
  * "[ 1234.567890] "; log_time_prefix() is "" without it */
 extern int LOG_TIME;
 const char *log_time_prefix(void);
+/* One log line, formatted once: kept in the ring of the last lines and returned (a buffer of the calling
+ * thread, valid until its next call) */
+const char *log_format(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
 /* One log line: printed when print is set, kept in the ring of the last lines in any case */
-void log_write(int print, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void log_write(int print, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
 /* The ring of the last lines: written to /tmp/exteplayer3_last.log at the end of the process and by the
  * crash handler */
-void log_ring_add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_ring_add(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
 void log_ring_addv(const char *fmt, va_list vl);
 void log_ring_dump(const char *reason);
 void log_ring_set_path(const char *path);
 void log_ring_install_crash_handler(void);
-/* error lines go to the ring also when the module is silent */
-#define log_error(silent, fmt, x...) log_write(!(*silent), "[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x)
-#define log_printf(maxlevel, level, fmt, x...) do { if (*maxlevel >= level) log_write(1, "[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x); } while (0)
+/* error lines go to the ring also when the module is silent; printed with the printf of the caller */
+#define log_error(silent, fmt, x...) do { const char *log_line_ = log_format("[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x); if(!(*silent)) printf("%s%s", log_time_prefix(), log_line_); } while (0)
+#define log_printf(maxlevel, level, fmt, x...) do { if (*maxlevel >= level) printf("%s%s", log_time_prefix(), log_format("[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x)); } while (0)
 int set_log_level(const char *level_str);
 
 extern int AV_DEBUG_LEVEL;
