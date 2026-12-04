@@ -1643,7 +1643,8 @@ stdout and ends the player with exit code 1.
   of the levels that are off: every error line, every printed debug line,
   FFmpeg's warnings and errors, its messages (not the `J`/`BR` answers),
   the start summary and the status lines. They are written to
-  `/tmp/exteplayer3_last.log` at the end of the process and when a crash
+  `/var/run/exteplayer3_last.log` (mode 0600, like the video socket in the
+  runtime directory, not in the world-writable `/tmp`) at the end of the process and when a crash
   signal (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`) ends it, so a
   report can carry them without a debug run.
 
