@@ -84,36 +84,41 @@ void log_ring_add(const char *fmt, ...)
 	va_end(vl);
 }
 
-void log_write(int print, const char *fmt, ...)
+static const char *log_formatv(const char *fmt, va_list vl)
 {
-	char buf[1024];
-	char *line = buf;
+	/* per thread; a line longer than 4 kB (headers) ends with "...\n" */
+	static __thread char buf[4096];
+	int len = vsnprintf(buf, sizeof(buf), fmt, vl);
+
+	if (len < 0)
+		buf[0] = '\0';
+	else if ((size_t)len >= sizeof(buf))
+		memcpy(buf + sizeof(buf) - 5, "...\n", 5);
+	log_ring_add("%s", buf);
+	return buf;
+}
+
+const char *log_format(const char *fmt, ...)
+{
+	const char *line;
 	va_list vl;
-	int len;
 
 	va_start(vl, fmt);
-	len = vsnprintf(buf, sizeof(buf), fmt, vl);
+	line = log_formatv(fmt, vl);
 	va_end(vl);
-	if (len < 0)
-		return;
-	if ((size_t)len >= sizeof(buf) && print)
-	{
-		/* a long line (URLs, headers) is printed whole */
-		line = malloc((size_t)len + 1);
-		if (line)
-		{
-			va_start(vl, fmt);
-			vsnprintf(line, (size_t)len + 1, fmt, vl);
-			va_end(vl);
-		}
-		else
-			line = buf;
-	}
+	return line;
+}
+
+void log_write(int print, const char *fmt, ...)
+{
+	const char *line;
+	va_list vl;
+
+	va_start(vl, fmt);
+	line = log_formatv(fmt, vl);
+	va_end(vl);
 	if (print)
 		printf("%s%s", log_time_prefix(), line);
-	log_ring_add("%s", line);
-	if (line != buf)
-		free(line);
 }
 
 /* async-signal-safe: write() only, no lock (the crash handler) */
