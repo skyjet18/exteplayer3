@@ -1277,7 +1277,7 @@ static int HandleTracks(Manager_t *ptrManager, const PlaybackCmd_t playbackSwitc
                 {
                     strbuffer_free( ptrManager->tracks_cache );
                     ptrManager->tracks_cache = NULL;
-                    if (audioTracksListed)
+                    if (audioTracksListed && audioTracks && audioTracks[0].Id >= 0)
                     {
                         ptrManager->tracks_cache = strbuffer_init( 1024 );
                         FormatTracks(ptrManager->tracks_cache, argvBuff, audioTracks);

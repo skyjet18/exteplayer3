@@ -1884,6 +1884,9 @@ also in OpenViX/exteplayer3)
   service, atvcaptain: oe-alliance-core
   [cc473e8](https://github.com/oe-alliance/oe-alliance-core/commit/cc473e8).
   Other receivers are not affected.
+- HLS that starts with a video-only ad (Pluto TV): the audio output is
+  opened when the first audio packet comes, atvcaptain:
+  [0923f8b](https://github.com/oe-alliance/exteplayer3/commit/0923f8b).
 
 **OpenVu** ([OpenVu/exteplayer3](https://github.com/OpenVu/exteplayer3))
 
