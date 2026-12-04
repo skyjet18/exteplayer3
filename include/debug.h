@@ -10,7 +10,7 @@ const char *log_time_prefix(void);
 const char *log_format(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
 /* One log line: printed when print is set, kept in the ring of the last lines in any case */
 void log_write(int print, const char *fmt, ...) __attribute__((format(__printf__, 2, 3)));
-/* The ring of the last lines: written to /tmp/exteplayer3_last.log at the end of the process and by the
+/* The ring of the last lines: written to /var/run/exteplayer3_last.log at the end of the process and by the
  * crash handler */
 void log_ring_add(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
 void log_ring_addv(const char *fmt, va_list vl);

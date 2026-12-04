@@ -46,7 +46,7 @@ const char *log_time_prefix(void)
 static char log_ring[LOG_RING_LINES][LOG_RING_WIDTH];
 static unsigned int log_ring_count; /* lines added in all */
 static pthread_mutex_t log_ring_lock = PTHREAD_MUTEX_INITIALIZER;
-static const char *log_ring_path = "/tmp/exteplayer3_last.log";
+static const char *log_ring_path = "/var/run/exteplayer3_last.log";
 
 void log_ring_set_path(const char *path)
 {
@@ -144,7 +144,7 @@ void log_ring_dump(const char *reason)
 	ssize_t unused = 0;
 
 	pthread_mutex_lock(&log_ring_lock);
-	fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd >= 0)
 	{
 		len = snprintf(head, sizeof(head), "exteplayer3: the last %u lines, %s\n",
@@ -161,7 +161,7 @@ void log_ring_dump(const char *reason)
 static void log_ring_crash(int sig)
 {
 	static const char head[] = "exteplayer3: the last lines, ended by a crash signal (see the kernel log)\n";
-	int fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	int fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	ssize_t unused = 0;
 
 	if (fd >= 0)

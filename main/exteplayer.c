@@ -448,6 +448,7 @@ static sigset_t g_stopSignals;
 static void LogReadFirstLine(const char *path, char *buf, size_t size)
 {
     FILE *f = fopen(path, "r");
+    size_t i = 0;
 
     buf[0] = '\0';
     if (!f)
@@ -455,7 +456,10 @@ static void LogReadFirstLine(const char *path, char *buf, size_t size)
     if (!fgets(buf, (int)size, f))
         buf[0] = '\0';
     fclose(f);
-    buf[strcspn(buf, "\r\n")] = '\0';
+    /* cut the line end; the index stays below size */
+    while (i + 1 < size && buf[i] && buf[i] != '\r' && buf[i] != '\n')
+        i++;
+    buf[i] = '\0';
 }
 
 static const char *LogStbName(void)
@@ -2101,7 +2105,7 @@ int main(int argc, char* argv[])
 
     /* before any thread is started, so that every thread inherits the mask */
     StopSignalsBlock();
-    /* the last lines go to /tmp/exteplayer3_last.log at the end and at a crash */
+    /* the last lines go to /var/run/exteplayer3_last.log at the end and at a crash */
     log_ring_install_crash_handler();
     atexit(LogRingAtExit);
 

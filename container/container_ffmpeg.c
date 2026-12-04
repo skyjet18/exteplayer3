@@ -468,10 +468,11 @@ static void ffmpeg_log_note(int level, const char *line)
     char text[512];
     struct timespec now;
     int64_t now_ms;
-    const char *start, *quote;
+    const char *start = strstr(line, "Opening '");
+    const char *quote = start ? strchr(start + 9, '\'') : NULL;
 
     /* "[hls @ 0x...] Opening '<url>' for reading" */
-    if ((start = strstr(line, "Opening '")) && (quote = strchr(start + 9, '\'')))
+    if (quote)
     {
         size_t len = (size_t)(quote - (start + 9));
         if (len >= sizeof(opened))
