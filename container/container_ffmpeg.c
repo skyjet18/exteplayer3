@@ -116,6 +116,7 @@ static pthread_mutex_t seek_mutex = PTHREAD_MUTEX_INITIALIZER;
  * the play thread does not link it (unit tests build the thread without it) */
 typedef int32_t (*UpdateTracksFn)(Context_t *context, char *filename, int32_t initial, int32_t wait);
 static UpdateTracksFn tracksUpdatePending = NULL;
+static UpdateTracksFn lateAudioUpdate = NULL;
 
 static pthread_t PlayThread;
 /* 1 from before pthread_create() of the play thread until the thread clears
@@ -3764,6 +3765,10 @@ static void FFMPEGThread(Context_t *context)
         g_start_position_us = 0;
     }
 
+    /* An HLS ad can start with video only. Open the audio output when the
+     * first audio stream arrives, outside the demuxer's read lock. */
+    UpdateTracksFn awaitAudio = lateAudioUpdate;
+    int startAudio = 0;
     int8_t isWaitingForFinish = 0;
     while ( context && context->playback && context->playback->isPlaying )
     {
@@ -3795,9 +3800,26 @@ static void FFMPEGThread(Context_t *context)
 
         {
             UpdateTracksFn update = __atomic_exchange_n(&tracksUpdatePending, NULL, __ATOMIC_ACQ_REL);
-            if (update)
+            if (update || startAudio)
             {
-                update(context, context->playback->uri, 0, 1);
+                (startAudio ? awaitAudio : update)(context, context->playback->uri, 0, 1);
+            }
+            if (startAudio)
+            {
+                startAudio = 0;
+                awaitAudio = NULL;
+                if (context->playback->isAudio && context->output->audio)
+                {
+                    if (context->output->audio->Command(context, OUTPUT_OPEN, "audio") == 0)
+                    {
+                        context->output->Command(context, OUTPUT_AVSYNC, NULL);
+                        context->output->audio->Command(context, OUTPUT_PLAY, "audio");
+                        pthread_mutex_lock(&audio_live_mutex);
+                        ++audio_live_gen;
+                        pthread_mutex_unlock(&audio_live_mutex);
+                        E2iSendMsg("{\"a_added\":{}}\n");
+                    }
+                }
             }
         }
 
@@ -4125,6 +4147,11 @@ static void FFMPEGThread(Context_t *context)
 
             int32_t pid = stream_track_id(avContextTab[cAVIdx],
                                           avContextTab[cAVIdx]->streams[packet.stream_index]);
+            if (awaitAudio && cAVIdx == 0 &&
+                get_codecpar(avContextTab[0]->streams[packet.stream_index])->codec_type == AVMEDIA_TYPE_AUDIO)
+            {
+                startAudio = 1;
+            }
 
             multiContextLastPts[cAVIdx] = doCalcPts(avContextTab[cAVIdx]->start_time,
                 avContextTab[cAVIdx]->streams[packet.stream_index]->time_base, packet.pts);
@@ -6505,7 +6532,11 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
 
 int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32_t initial)
 {
-    return update_tracks(context, filename, initial, initial);
+    int32_t ret = update_tracks(context, filename, initial, initial);
+    if (initial)
+        lateAudioUpdate = !ret && avContextTab[0] && is_hls_input(avContextTab[0]) &&
+                          !context->playback->isAudio ? update_tracks : NULL;
+    return ret;
 }
 
 static int32_t update_tracks(Context_t *context, char *filename, int32_t initial, int32_t wait)
