@@ -457,6 +457,24 @@ static void ffmpeg_log_note_text(char *out, size_t size, const char *in)
     out[n] = '\0';
 }
 
+/* libavformat's http protocol is about to open its connection again (option
+ * reconnect, and in the live TS mode reconnect_at_eof / reconnect_streamed):
+ * "Will reconnect at <offset> in <n> second(s)[, error=<text>]." becomes
+ * {"reconnect":{"at":<offset>,"delay":<n>}} on stderr. Front ends see it
+ * without a debug level; a stream that is not seekable and starts again at
+ * byte 0 cannot be told from one that plays on by its PTS alone. */
+static int ffmpeg_log_reconnect(const char *line)
+{
+    const char *text = strstr(line, "Will reconnect at ");
+    unsigned long long at;
+    int delay;
+
+    if (!text || sscanf(text + 18, "%llu in %d", &at, &delay) != 2)
+        return 0;
+    E2iSendMsg("{\"reconnect\":{\"at\":%llu,\"delay\":%d}}\n", at, delay);
+    return 1;
+}
+
 /* An HTTP error or a segment that could not be opened, also without the
  * debug levels: one {"log":...} line on stdout, with the last URL FFmpeg
  * opened (without its query). The same text at most once in 5 s. */
@@ -470,6 +488,9 @@ static void ffmpeg_log_note(int level, const char *line)
     int64_t now_ms;
     const char *start = strstr(line, "Opening '");
     const char *quote = start ? strchr(start + 9, '\'') : NULL;
+
+    if (level <= AV_LOG_WARNING && ffmpeg_log_reconnect(line))
+        return;
 
     /* "[hls @ 0x...] Opening '<url>' for reading" */
     if (quote)
@@ -511,7 +532,8 @@ static void ffmpeg_log_note(int level, const char *line)
  *   connection attempt", "Successfully connected", the requests, every
  *   opened segment) show where the time of a slow segment went;
  * - its warnings and errors in the ring of the last lines (log_ring_add());
- * - HTTP errors and segments that could not be opened as {"log":...}. */
+ * - HTTP errors and segments that could not be opened as {"log":...};
+ * - a new connection of the http input as {"reconnect":...}. */
 static void ffmpeg_log_callback(void *avcl, int level, const char *fmt, va_list vl)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
