@@ -1316,9 +1316,14 @@ passthrough mode: `[AUD]: cpfa err` / `!!! audio poll error` every 5 s in the
 kernel log, and some seconds later the picture position jumps back by several
 seconds (Vu+ Uno 4K SE, YouTube 5.1 with separate audio, a pause after the seek
 makes it worse). So the clear of a seek restarts a running AC-3, E-AC-3 or DTS
-decoder the way an audio switch does (stop, bypass mode, play) on every model;
+decoder the way an audio switch does (stop, bypass mode, play);
 `-L LINUXDVB_DEBUG_LEVEL:10` logs `clear: audio decoder restarted`.
 `EP3_CLEAR_RESTART=0` in the environment keeps the clear alone.
+Not for E-AC-3 under the conditions of the DD+ restart above (Ultimo 4K /
+Duo 4K SE with DD+ passthrough, or `EP3_EAC3_RESTART=1`): setting the DD+
+bypass mode again silences the HDMI output there, and the 0 s seek of the DD+
+start restart is such a clear, so a DD+ decoder is only flushed by a clear
+there (Ev0-BH).
 
 ---
 
@@ -1893,6 +1898,9 @@ also in OpenViX/exteplayer3)
 - DD+ passthrough kept running on a DD+ -> DD+ audio switch (#41), own
   implementation: [02397bd](https://github.com/BlackHole/exteplayer3/commit/02397bd)
   (OpenViX 7f0c56b).
+- DD+ on the Ultimo 4K / Duo 4K SE silent since the decoder restart at a
+  seek clear: the cause and the fix (no restart for DD+ there), his commit
+  in this tree.
 - DTS-HD mode on the Ultimo 4K and Duo 4K SE, the model list (#73):
   [b6213a8](https://github.com/BlackHole/exteplayer3/commit/b6213a8)
   (OpenViX 10e6e62).
