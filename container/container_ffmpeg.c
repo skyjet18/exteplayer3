@@ -3655,6 +3655,35 @@ static void FFMPEGThread(Context_t *context)
     {
         ptsClock.base = av_rescale_q(avContextTab[0]->start_time, AV_TIME_BASE_Q, (AVRational){1, 90000});
         ptsClock.base_ready = 1;
+#if LIBAVFORMAT_VERSION_MAJOR >= 63
+        /* FFmpeg 9 counts the start of an audio track after its encoder
+         * priming (initial_padding, 256 samples of E-AC-3 / AC-3 in MKV and
+         * MP4): start_time is 0, the first packets still start before it.
+         * FFmpeg 6 had them in start_time (-5 ms). Without the priming the
+         * first DD+ frame got a negative PTS and went to the decoder without
+         * one, the rest 5 ms earlier than with FFmpeg 6: silent DD+ / Atmos
+         * files on the Vu+ Ultimo 4K. The base goes back by the priming,
+         * the timing of FFmpeg 6. */
+        {
+            unsigned int i;
+            for (i = 0; i < avContextTab[0]->nb_streams; i++)
+            {
+                AVStream *st = avContextTab[0]->streams[i];
+                AVCodecParameters *par = st->codecpar;
+                int64_t first;
+
+                if (par->codec_type != AVMEDIA_TYPE_AUDIO || par->initial_padding <= 0 ||
+                    par->sample_rate <= 0 || st->start_time == AV_NOPTS_VALUE)
+                    continue;
+                /* in the time base of the track, as its packets (MKV: ms) */
+                first = av_rescale_q(st->start_time -
+                                     av_rescale_q(par->initial_padding, (AVRational){1, par->sample_rate}, st->time_base),
+                                     st->time_base, (AVRational){1, 90000});
+                if (first < ptsClock.base)
+                    ptsClock.base = first;
+            }
+        }
+#endif
     }
     if (avContextTab[0])
         ffmpeg_printf(10, "playback timing: duration_us=%"PRId64" start_us=%"PRId64
