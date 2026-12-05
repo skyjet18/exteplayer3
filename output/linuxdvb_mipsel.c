@@ -1460,6 +1460,13 @@ static bool LinuxDvbClearRestartsDecoder(int streamType)
 
     if (env && !strcmp(env, "0"))
         return false;
+    /* Vu+ Ultimo 4K / Duo 4K SE: setting the DD+ bypass mode again on a
+     * running DD+ decoder reconfigures the HDMI output and leaves it silent
+     * (OpenBH 02397bd). The DD+ start restart seeks by 0 s, so with a restart
+     * here every DD+ start set the bypass mode twice and stayed silent. A DD+
+     * decoder on these boxes is only ever flushed by a clear. */
+    if (AUDIOTYPE_AC3_PLUS == streamType && LinuxDvbEac3NeedsRestart())
+        return false;
     return AUDIOTYPE_AC3 == streamType || AUDIOTYPE_AC3_PLUS == streamType ||
            AUDIOTYPE_DTS == streamType;
 }
