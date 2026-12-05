@@ -377,6 +377,31 @@ static int clear_restarts(const char *what)
     return 1;
 }
 
+/* Ultimo 4K / Duo 4K SE with DD+ passthrough: setting the DD+ bypass mode
+ * again on a running DD+ decoder silences the HDMI output. The 0 s seek of the
+ * DD+ start restart clears the audio, so that clear (and any later one) only
+ * flushes a DD+ decoder there; AC-3 and DTS are restarted as everywhere. */
+static void eac3_box_clear(void)
+{
+    encoding = "A_EAC3";
+    start();
+    assert(!Command(&context, OUTPUT_SWITCH, "audio"));
+    assert(!clear_restarts("A_EAC3"));
+    assert(clear_restarts("A_AC3"));
+    assert(clear_restarts("A_DTS"));
+    assert(!setenv("EP3_EAC3_RESTART", "0", 1));
+    assert(clear_restarts("A_EAC3"));
+    assert(!unsetenv("EP3_EAC3_RESTART"));
+    mode = "downmix\n";
+    assert(clear_restarts("A_EAC3"));
+    mode = "passthrough\n";
+    model = "uno4kse\n";
+    assert(clear_restarts("A_EAC3"));
+    assert(!setenv("EP3_EAC3_RESTART", "1", 1));
+    assert(!clear_restarts("A_EAC3"));
+    assert(!unsetenv("EP3_EAC3_RESTART"));
+}
+
 static void passthrough_clear(void)
 {
     model = "uno4kse\n";
@@ -438,5 +463,6 @@ int main(void)
     failed += run("DD+ switch with DASH on another model", full_dash_other_model);
     failed += run("DASH DD+ -> DD+ switch keeps the decoder", dash_kept);
     failed += run("passthrough clear restarts the decoder", passthrough_clear);
+    failed += run("DD+ clear on Ultimo 4K / Duo 4K SE only flushes", eac3_box_clear);
     return failed ? 1 : 0;
 }
