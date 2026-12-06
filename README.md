@@ -1296,6 +1296,16 @@ can be overtaken by the restart's own 0 s seek and lose its target.
 `-L LINUXDVB_DEBUG_LEVEL:10 -L LINUXDVB_SILENT:0` logs
 `DD+ passthrough start, audio restart armed`.
 
+With native E-AC-3 (the stream of the file, not transcoded) the sound still
+took about 8 s to come after that restart, while a seek a moment later gave
+it at once. So the restart is followed by a second 0 s seek 2 s later; it
+only clears the buffers (see the seek clear below), the bypass mode is not
+set again. Not for transcoded DD+ (it comes at once), live TS or DASH. A
+seek, pause, winding or audio switch within these 2 s cancels it; the
+selection of the track that plays already (a front end that restores its
+cached track) does not. `EP3_EAC3_RESEEK_MS` sets the delay in ms, `0` turns
+it off.
+
 Under the same conditions (model and mode, or `EP3_EAC3_RESTART=1`, DASH
 included), setting the DD+ bypass mode again while the decoder runs DD+
 passthrough silences the HDMI output. So once an audio switch (the restart
@@ -1770,6 +1780,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_DTS_HD_MODE`, `EP3_DTS_PAD` | DTS-HD bypass mode, DTS core-frame padding |
 | `EP3_AC3_48K` | `0`: no AC-3 encoding of AC-3/E-AC-3 that is not at 48 kHz on a Dreambox, see [Optional audio transcoding](#-optional-audio-transcoding) |
 | `EP3_EAC3_RESTART` | DD+ passthrough restart, see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
+| `EP3_EAC3_RESEEK_MS` | second seek after the DD+ passthrough restart (ms, `0` = none), see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
 | `EP3_OUTPUT_PACING_MS` | software playback clock, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_NO_CLEAR` | HiSilicon only, `1`: no decoder buffer clears at the open and the video start |

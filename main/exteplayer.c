@@ -27,6 +27,7 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <time.h>
+#include <ctype.h>
 #include "pcm_export.h"
 #include "ca_bundle.h"
 #include "version.h"
@@ -1146,6 +1147,84 @@ static void Eac3PassthroughRestart(void)
 
     g_player->output->audio->Command(g_player, OUTPUT_SWITCH, (void*)"audio");
     g_player->playback->Command(g_player, PLAYBACK_SEEK, (void*)&sec);
+}
+
+/* Native DD+ (the stream of the file, not transcoded) on the Vu+ Ultimo 4K /
+ * Duo 4K SE: after the start restart the audio still took about 8 s to come,
+ * while a seek a moment later gave it at once. So a second 0 s seek follows
+ * the restart, EAC3_RESEEK_DEFAULT_MS later (EP3_EAC3_RESEEK_MS in the
+ * environment, 0 = none). Transcoded DD+ comes at once, a live stream is not
+ * seeked again. A seek, pause or audio switch of the user cancels it. */
+#define EAC3_RESEEK_DEFAULT_MS 2000
+
+static int64_t eac3ReseekAt = 0; /* CLOCK_MONOTONIC ms, 0 = none */
+
+static int64_t MonotonicMs(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void Eac3ReseekSchedule(void)
+{
+    const char *env = getenv("EP3_EAC3_RESEEK_MS");
+    int ms = env ? atoi(env) : EAC3_RESEEK_DEFAULT_MS;
+    Track_t *track = NULL;
+
+    eac3ReseekAt = 0;
+    if (ms <= 0 || !g_player->playback || g_player->playback->isTSLiveMode || g_player->playback->isDash)
+        return;
+    if (!g_player->manager || !g_player->manager->audio ||
+        g_player->manager->audio->Command(g_player, MANAGER_GET_TRACK, &track) < 0 ||
+        !track || track->transcode || track->inject_as_pcm)
+        return;
+    eac3ReseekAt = MonotonicMs() + ms;
+}
+
+/* A seek, pause, winding or audio switch cancels the second DD+ seek; the
+ * selection of the track that plays already (ServiceApp restores its cached
+ * track right after the start) does not. */
+static int Eac3ReseekCancelledBy(const char *cmd)
+{
+    if ('k' == cmd[0] || 'g' == cmd[0] || 'p' == cmd[0] || 'f' == cmd[0] || 'b' == cmd[0])
+        return 1;
+    if ('a' == cmd[0] && 'i' == cmd[1])
+        return 1;
+    if ('a' == cmd[0] && (isdigit((unsigned char)cmd[1]) || '-' == cmd[1]))
+    {
+        int32_t current = -1;
+
+        if (g_player->manager && g_player->manager->audio &&
+            g_player->manager->audio->Command(g_player, MANAGER_GET, &current) == 0 &&
+            current == atoi(cmd + 1))
+            return 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 when the seek is due (and done), else 0; *waitMs is shortened to it */
+static int Eac3ReseekCheck(int *waitMs)
+{
+    int64_t left;
+    int64_t sec = 0;
+
+    if (!eac3ReseekAt)
+        return 0;
+    left = eac3ReseekAt - MonotonicMs();
+    if (left > 0)
+    {
+        if (left < *waitMs)
+            *waitMs = (int)left;
+        return 0;
+    }
+    eac3ReseekAt = 0;
+    if (g_player->playback && g_player->playback->isPlaying && !g_player->playback->isPaused &&
+        !g_player->playback->isForwarding && !g_player->playback->BackWard)
+        g_player->playback->Command(g_player, PLAYBACK_SEEK, (void*)&sec);
+    return 1;
 }
 
 /* Non-blocking read of a command. The end of a command pipe (or socket)
@@ -2496,17 +2575,30 @@ int main(int argc, char* argv[])
                 if (2 == eac3Restart)
                 {
                     Eac3PassthroughRestart();
+                    Eac3ReseekSchedule();
                     continue;
                 }
-                /* wait for data - max 1s, 20 ms while a DD+ restart is close */
-                LogStatus();
-                kbhit(1 == eac3Restart ? 20 : 1000);
+                {
+                    /* wait for data - max 1s, 20 ms while a DD+ restart is close */
+                    int waitMs = 1 == eac3Restart ? 20 : 1000;
+
+                    if (Eac3ReseekCheck(&waitMs))
+                        continue;
+                    LogStatus();
+                    kbhit(waitMs);
+                }
                 continue;
             }
 
             if(0 == argvBuff[0])
             {
                 continue;
+            }
+
+            /* a seek, pause or audio switch of the user: no second DD+ seek */
+            if (eac3ReseekAt && Eac3ReseekCancelledBy(argvBuff))
+            {
+                eac3ReseekAt = 0;
             }
             
             switch(argvBuff[0])
