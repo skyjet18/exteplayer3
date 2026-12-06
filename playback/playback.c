@@ -753,8 +753,24 @@ static int32_t PlaybackSwitchAudio(Context_t  *context, int32_t *track)
 
     if (context && context->playback && context->playback->isPlaying)
     {
-        uint8_t wasSeeking = context->playback->isSeeking;
-        uint8_t wasSwitching = context->playback->isAudioSwitching;
+        uint8_t wasSeeking;
+        uint8_t wasSwitching;
+
+        /* The track that plays already (ServiceApp restores its cached track
+         * right after the start): nothing to do. Without this the demuxer was
+         * held (isSeeking) during the selection, which came while the DD+
+         * passthrough start of the Vu+ Ultimo 4K / Duo 4K SE was being
+         * restarted and left it silent. */
+        if (track && context->manager && context->manager->audio &&
+            context->manager->audio->Command(context, MANAGER_GET, &curtrackid) == 0 &&
+            curtrackid == *track)
+        {
+            playback_printf(10, "track %d plays already\n", *track);
+            return cERR_PLAYBACK_NO_ERROR;
+        }
+
+        wasSeeking = context->playback->isSeeking;
+        wasSwitching = context->playback->isAudioSwitching;
         context->playback->isSeeking = 1;
         PlaybackChanged();
         if (context->manager && context->manager->audio) 
