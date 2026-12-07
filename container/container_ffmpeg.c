@@ -1920,6 +1920,26 @@ static void audio_stream_info(AVStream *stream, AudioStreamInfo_t *info)
 #endif
 }
 
+/* The name of the default layout of a channel count ("stereo", "5.1"),
+ * "" if FFmpeg has none */
+static void audio_default_layout(int channels, char *buf, size_t size)
+{
+#if HAVE_CH_LAYOUT
+    AVChannelLayout layout;
+
+    av_channel_layout_default(&layout, channels);
+    if (layout.order == AV_CHANNEL_ORDER_UNSPEC || av_channel_layout_describe(&layout, buf, size) < 0)
+        buf[0] = '\0';
+    av_channel_layout_uninit(&layout);
+#else
+    int64_t layout = av_get_default_channel_layout(channels);
+
+    buf[0] = '\0';
+    if (layout)
+        av_get_channel_layout_string(buf, size, channels, layout);
+#endif
+}
+
 /* Profile and level as ffprobe and media players name them: "High@4.1",
  * "Main 10@5.1"; the profile alone if the level is unknown, "" without a
  * profile. */
@@ -2065,9 +2085,11 @@ static void video_live_reset(void)
 static pthread_mutex_t audio_live_mutex    = PTHREAD_MUTEX_INITIALIZER;
 static int32_t         audio_live_track_id = -1;
 static int             audio_live_channels = 0;   /* of the decoded frames or the passthrough frame headers, 0 = unknown */
+static int             audio_live_rate     = 0;   /* of the passthrough frame headers (ADTS), 0 = unknown */
 static int             audio_live_atmos    = -1;  /* E-AC-3: -1 unknown, 0 no, 1 yes */
 static AudioStreamInfo_t audio_live_stream;       /* of the stream now */
 static int             audio_live_gen      = 0;   /* counts the changes of the values above */
+static int             audio_live_change_gen = 0; /* of them, those of more than the bit rate */
 /* demuxer thread only */
 static unsigned int    audio_live_atmos_pos = 0;
 static unsigned int    audio_live_atmos_neg = 0;
@@ -2081,6 +2103,34 @@ int container_ffmpeg_audio_info_gen(void)
     gen = audio_live_gen;
     pthread_mutex_unlock(&audio_live_mutex);
     return gen;
+}
+
+/* Changes when a value other than the bit rate has changed, which moves
+ * with every packet of a stream that is read: the trigger of a_c without a
+ * request. */
+int container_ffmpeg_audio_info_change_gen(void)
+{
+    int gen;
+
+    pthread_mutex_lock(&audio_live_mutex);
+    gen = audio_live_change_gen;
+    pthread_mutex_unlock(&audio_live_mutex);
+    return gen;
+}
+
+/* under audio_live_mutex: one more change, of more than the bit rate or not */
+static void audio_live_changed(int not_only_bit_rate)
+{
+    ++audio_live_gen;
+    if (not_only_bit_rate)
+        ++audio_live_change_gen;
+}
+
+/* 1 if a and b differ in more than the bit rate */
+static int audio_stream_info_differs(const AudioStreamInfo_t *a, const AudioStreamInfo_t *b)
+{
+    return a->sample_rate != b->sample_rate || a->bits_per_sample != b->bits_per_sample ||
+           strcmp(a->channel_layout, b->channel_layout) != 0;
 }
 
 /* For the audio manager. Returns 0 if track_id is not the track that plays.
@@ -2101,9 +2151,15 @@ int container_ffmpeg_audio_live_info(int32_t track_id, int *channels, const char
         *info        = audio_live_stream;
         *description = audio_live_atmos == 1 ? AUDIO_DESC_EAC3_ATMOS :
                        (audio_live_atmos == 0 ? AUDIO_DESC_EAC3 : NULL);
+        if (info->sample_rate <= 0)
+            info->sample_rate = audio_live_rate;
         ret = 1;
     }
     pthread_mutex_unlock(&audio_live_mutex);
+    /* codec parameters without a layout (MPEG-TS read with little probing):
+     * the default layout of the channel count of the frames */
+    if (ret && !info->channel_layout[0] && *channels > 0)
+        audio_default_layout(*channels, info->channel_layout, sizeof(info->channel_layout));
     return ret;
 }
 
@@ -2279,6 +2335,18 @@ static unsigned int adts_packet_channels(const uint8_t *data, size_t size)
     return config == 7 ? 8 : 0;
 }
 
+/* ADTS header: the sample rate, 0 if not an ADTS frame or no rate */
+static int adts_packet_rate(const uint8_t *data, size_t size)
+{
+    static const int rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+    unsigned int index;
+
+    if (!data || size < 7 || data[0] != 0xFF || (data[1] & 0xF6) != 0xF0)
+        return 0;
+    index = (data[2] >> 2) & 0x0F;
+    return index < sizeof(rates) / sizeof(rates[0]) ? rates[index] : 0;
+}
+
 /* a change is taken after this many packets in a row with the new count */
 #define AUDIO_HEADER_CHANNELS_CONFIRM 3
 
@@ -2288,6 +2356,7 @@ static unsigned int audio_header_candidate = 0;
 static unsigned int audio_header_count     = 0;
 
 static void audio_live_frame(int32_t track_id, int channels);
+static void audio_live_header_rate(int32_t track_id, int rate);
 
 /* Called for every packet of the audio track that plays when it is passed
  * on to the receiver (not decoded or transcoded here). */
@@ -2299,7 +2368,10 @@ static void audio_live_header_channels(int32_t track_id, AVStream *stream, const
     if (codec_id == AV_CODEC_ID_AC3 || codec_id == AV_CODEC_ID_EAC3)
         channels = ac3_packet_channels(data, size);
     else if (codec_id == AV_CODEC_ID_AAC)
+    {
         channels = adts_packet_channels(data, size);
+        audio_live_header_rate(track_id, adts_packet_rate(data, size));
+    }
 
     if (track_id != audio_header_track_id)
     {
@@ -2339,16 +2411,19 @@ static void audio_live_packet(int32_t track_id, AVStream *stream, const uint8_t 
     {
         audio_live_track_id  = track_id;
         audio_live_channels  = 0;
+        audio_live_rate      = 0;
         audio_live_atmos     = -1;
         audio_live_atmos_pos = 0;
         audio_live_atmos_neg = 0;
         audio_live_stream    = info;
-        ++audio_live_gen;
+        audio_live_changed(1);
     }
     else if (memcmp(&info, &audio_live_stream, sizeof(info)))
     {
+        int more = audio_stream_info_differs(&info, &audio_live_stream);
+
         audio_live_stream    = info;
-        ++audio_live_gen;
+        audio_live_changed(more);
     }
 
     if (is_eac3)
@@ -2377,7 +2452,7 @@ static void audio_live_packet(int32_t track_id, AVStream *stream, const uint8_t 
             changed = 1;
         }
         if (changed)
-            ++audio_live_gen;
+            audio_live_changed(1);
     }
     pthread_mutex_unlock(&audio_live_mutex);
 
@@ -2397,7 +2472,7 @@ static void audio_live_frame(int32_t track_id, int channels)
     {
         old = audio_live_channels;
         audio_live_channels = channels;
-        ++audio_live_gen;
+        audio_live_changed(1);
     }
     else
     {
@@ -2407,6 +2482,19 @@ static void audio_live_frame(int32_t track_id, int channels)
 
     if (channels)
         ffmpeg_printf(10, "audio track %d: %d channels (before: %d)\n", (int)track_id, channels, old);
+}
+
+/* The sample rate of the frame headers of passthrough audio (ADTS), for a
+ * stream whose codec parameters have none (MPEG-TS read with little probing). */
+static void audio_live_header_rate(int32_t track_id, int rate)
+{
+    pthread_mutex_lock(&audio_live_mutex);
+    if (track_id == audio_live_track_id && rate > 0 && rate != audio_live_rate)
+    {
+        audio_live_rate = rate;
+        audio_live_changed(1);
+    }
+    pthread_mutex_unlock(&audio_live_mutex);
 }
 
 static int64_t doCalcPts(int64_t start_time, const AVRational time_base, int64_t pts)

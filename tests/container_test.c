@@ -186,6 +186,13 @@ static void header_channels_case(void)
     assert(ac3_packet_channels(adts, sizeof(adts)) == 0);
 
     assert(adts_packet_channels(adts, sizeof(adts)) == 2);
+    assert(adts_packet_rate(adts, sizeof(adts)) == 44100);  /* sampling_frequency_index 4 */
+    adts[2] = 0x4C;                             /* index 3, channel_configuration 2 */
+    assert(adts_packet_rate(adts, sizeof(adts)) == 48000);
+    adts[2] = 0x7C;                             /* index 15: none */
+    assert(adts_packet_rate(adts, sizeof(adts)) == 0);
+    assert(adts_packet_rate(adts, 6) == 0);
+    assert(adts_packet_rate(ac3_51, sizeof(ac3_51)) == 0);
     adts[2] = 0x51;                             /* channel_configuration 6 */
     assert(adts_packet_channels(adts, sizeof(adts)) == 6);
     adts[3] = 0xC0;                             /* 7: 8 channels */

@@ -53,6 +53,33 @@ void log_ring_set_path(const char *path)
 	log_ring_path = path;
 }
 
+/* --log <file> / EP3_LOG: every line of the ring also goes to this file as
+ * it comes, all of them and not only the last ones (the lines of the debug
+ * levels that are on, every error line, the messages, the status lines) */
+static int log_file_fd = -1;
+
+int log_file_open(const char *path)
+{
+	int fd;
+
+	if (!path || !path[0])
+		return -1;
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return -1;
+	pthread_mutex_lock(&log_ring_lock);
+	if (log_file_fd >= 0)
+		close(log_file_fd);
+	log_file_fd = fd;
+	pthread_mutex_unlock(&log_ring_lock);
+	return 0;
+}
+
+int log_file_is_open(void)
+{
+	return log_file_fd >= 0;
+}
+
 void log_ring_addv(const char *fmt, va_list vl)
 {
 	char line[LOG_RING_WIDTH];
@@ -73,6 +100,14 @@ void log_ring_addv(const char *fmt, va_list vl)
 	pthread_mutex_lock(&log_ring_lock);
 	memcpy(log_ring[log_ring_count % LOG_RING_LINES], line, n + 1);
 	log_ring_count++;
+	if (log_file_fd >= 0)
+	{
+		ssize_t unused;
+
+		line[n] = '\n';
+		unused = write(log_file_fd, line, n + 1);
+		(void)unused;
+	}
 	pthread_mutex_unlock(&log_ring_lock);
 }
 

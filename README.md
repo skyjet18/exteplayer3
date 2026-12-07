@@ -1616,6 +1616,7 @@ stdout and ends the player with exit code 1.
 | `--audio-channel left\|stereo\|right` | dual mono channel at the start (`0\|1\|2`, default stereo) |
 | `--start seconds` | start position, see [Start position](#-start-position) |
 | `--cover path` | embedded cover of the file written to `path`, message `cover`, see [Embedded cover](#-embedded-cover) |
+| `--log file` | every log line also to `file` as it comes (also `EP3_LOG`), see [Logs for bug reports](#-logs-for-bug-reports) |
 | `-t index`, `-9 index` | audio and subtitle track switched on at the start, as a position in `a_l` and `s_l` (sent as `ai<index>` and `si<index>`) |
 | `-Q 0\|1\|2`, `-D 0\|1`, `-M WIDTHxHEIGHT` | HLS/DASH quality, default audio only, H.264 resolution limit, see [Adaptive playback](#-adaptive-playback-and-metadata) |
 | `-P id` | program ID of a multi-program stream (also an HLS program) |
@@ -1679,6 +1680,13 @@ stdout and ends the player with exit code 1.
   runtime directory, not in the world-writable `/tmp`) at the end of the process and when a crash
   signal (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`) ends it, so a
   report can carry them without a debug run.
+- **All lines in a file:** `--log <file>` (or `EP3_LOG=<file>` in the
+  environment, for front ends that cannot pass an option) writes the same
+  lines as they come, all of them and not only the last 200, each with the
+  seconds since the system start like the kernel log; a line is cut at 256
+  characters. The file is written anew at every start (mode 0600). With
+  `-L` debug levels their lines go there too; nothing else changes, stdout
+  and stderr stay as they are.
 
 ---
 
@@ -1733,6 +1741,7 @@ All messages are single lines on stderr.
 | `stall` | `{"stall":{"s":1,"ahead":<ms>}}`: the position stands for 2 s while it plays, `ahead` is what was read past it (`-1` unknown); `{"stall":{"s":0,"ms":<ms>,"bytes":<n>}}`: it runs again (or was paused, seeked, stopped), how long it stood and the bytes read meanwhile. A front end may show a waiting sign with it; see [Logs for bug reports](#-logs-for-bug-reports) |
 | `a_l`, `a_c`, `s_l`, `s_c`, `v_l`, `v_c`, `v_e` | tracks, see [Adaptive playback and metadata](#-adaptive-playback-and-metadata) |
 | | audio `a_l`/`a_c`: `id`, `e`, `n`, `c`, `d`, `t`, `sr`, `br`, `cl`, `bps`; subtitles `s_l`/`s_c`: `id`, `e`, `n`, `f`, `t`; `v_c`: `id`, `e`, `n`, `w`, `h`, `f`, `p`, `an`, `ad`, `hdr`, `pr`, `bd`, `br`, `dv`, `cr`, `tc`; `v_l` entries: `id`, `e`, `n`, `pr`, `bd`, `br`, `dv`, `cr`, `tc` |
+| | `a_c` comes again by itself when the values of the audio track that plays change or come only after the start: channels and sample rate of AAC in MPEG-TS from the ADTS headers (`cl` the default layout of the channel count when the codec parameters have none), Atmos found in E-AC-3, a broadcast that changes its channel count; not for the bit rate alone (`br` moves with every packet, it is in every answer to `ac`) |
 | `c_l` | chapters: `{"c_l":[{"id","s","e","t"}]}` (ms), see [Chapters](#-chapters) |
 | `DRM_KEY_REQ` | `--key-request`: `kid`, `type`, `pssh` (`system`, `data`): a KID without a key, once per KID, see [CENC keys per KID](#-cenc-keys-per-kid) |
 | `DRM_KEY` | `kid`, `sts`: outcome of a request, `0` key, `-1` none (`dk <kid>:-`), `-2` no answer within `--key-timeout` |
@@ -1773,6 +1782,7 @@ default of `0` (`.get(key, 0)`) and test the feature, not the version.
 | `seekms` | `1` | `gc`/`gf` take a fraction of a second (`gf754.321`), `ga<seconds>` lands on the first keyframe at or after the position | 187 |
 | `br` | `1` | stdin `BR` (byte counters of the selected video and audio track, answer `BR`), see [stdin commands](#-stdin-commands); ServiceApp uses it for its live bit rate | after 188 |
 | `stall` | `1` | the message `stall` when the position stands while it plays, see [JSON messages](#-json-messages) | after 188 |
+| `log` | `1` | `--log <file>` and `EP3_LOG`: every log line also to a file, see [Logs for bug reports](#-logs-for-bug-reports) | after 188 |
 
 The version number does not change with every feature: keys added after a release come in builds that still report the previous version (e.g. most keys above came in builds that reported 186 before the release of 187). A front end should therefore test the key, not the version.
 
@@ -1791,6 +1801,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_AC3_48K` | `0`: no AC-3 encoding of AC-3/E-AC-3 that is not at 48 kHz on a Dreambox, see [Optional audio transcoding](#-optional-audio-transcoding) |
 | `EP3_EAC3_RESTART` | DD+ passthrough restart, see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
 | `EP3_EAC3_RESEEK_MS` | second seek after the DD+ passthrough restart (ms, `0` = none), see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
+| `EP3_LOG` | file for every log line, as `--log`, see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_STALL_MS` | position standing this long while it plays is a stall (default `2000`, `0` = off), see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_OUTPUT_PACING_MS` | software playback clock, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |

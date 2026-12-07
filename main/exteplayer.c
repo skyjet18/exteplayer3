@@ -65,6 +65,7 @@ extern void ffmpeg_drm_key_timeout_set(int32_t seconds);
 extern int32_t ffmpeg_drm_key_audio_switch(void);
 extern int32_t ffmpeg_drm_key_stop(void);
 extern int  container_ffmpeg_audio_info_gen(void);
+extern int  container_ffmpeg_audio_info_change_gen(void);
 extern int  container_ffmpeg_subtitle_info_gen(void);
 extern void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio);
 extern int  container_ffmpeg_read_at_end(void);
@@ -1399,6 +1400,41 @@ static void AudioLiveInfo(TrackDescription_t *track)
     }
 }
 
+/* The values of the last a_c without the bit rate, which moves with every
+ * packet. The a_c that comes by itself is sent only when one of them
+ * differs: a value that comes later from the frames can be the one the
+ * codec parameters had already (channels of FLAC or Vorbis). */
+static int               audioInfoOnlyIfChanged = 0;
+static int               audioInfoSent = 0;
+static int               audioInfoSentId = 0;
+static int               audioInfoSentChannels = 0;
+static int               audioInfoSentRate = 0;
+static int               audioInfoSentBits = 0;
+static char              audioInfoSentLayout[sizeof(((AudioStreamInfo_t *)0)->channel_layout)];
+static char              audioInfoSentDesc[64];
+
+static int AudioInfoSentDiffers(const TrackDescription_t *track, const char *desc)
+{
+    return !audioInfoSent
+        || track->Id != audioInfoSentId
+        || track->channels != audioInfoSentChannels
+        || track->audio_info.sample_rate != audioInfoSentRate
+        || track->audio_info.bits_per_sample != audioInfoSentBits
+        || strncmp(track->audio_info.channel_layout, audioInfoSentLayout, sizeof(audioInfoSentLayout))
+        || strncmp(desc, audioInfoSentDesc, sizeof(audioInfoSentDesc));
+}
+
+static void AudioInfoSentStore(const TrackDescription_t *track, const char *desc)
+{
+    audioInfoSent         = 1;
+    audioInfoSentId       = track->Id;
+    audioInfoSentChannels = track->channels;
+    audioInfoSentRate     = track->audio_info.sample_rate;
+    audioInfoSentBits     = track->audio_info.bits_per_sample;
+    snprintf(audioInfoSentLayout, sizeof(audioInfoSentLayout), "%s", track->audio_info.channel_layout);
+    snprintf(audioInfoSentDesc, sizeof(audioInfoSentDesc), "%s", desc);
+}
+
 /* The video track that plays: the stream values of codec parameters that
  * changed after the list (HLS variant switch). */
 static void VideoLiveInfo(TrackDescription_t *track)
@@ -1645,7 +1681,12 @@ static int HandleTracks(Manager_t *ptrManager, const PlaybackCmd_t playbackSwitc
                     char info[320];
 
                     AudioLiveInfo(track);
-                    E2iSendMsg("{\"%c_%c\":{\"id\":%d,\"e\":\"%s\",\"n\":\"%s\",\"c\":%d,\"d\":\"%s\",\"t\":\"%s\"%s}}\n", argvBuff[0], argvBuff[1], track->Id , enc, name, track->channels, JsonEscape(desc, sizeof(desc), track->Description), title, AudioInfoJson(info, sizeof(info), &track->audio_info));
+                    JsonEscape(desc, sizeof(desc), track->Description);
+                    if (!audioInfoOnlyIfChanged || AudioInfoSentDiffers(track, desc))
+                    {
+                        AudioInfoSentStore(track, desc);
+                        E2iSendMsg("{\"%c_%c\":{\"id\":%d,\"e\":\"%s\",\"n\":\"%s\",\"c\":%d,\"d\":\"%s\",\"t\":\"%s\"%s}}\n", argvBuff[0], argvBuff[1], track->Id , enc, name, track->channels, desc, title, AudioInfoJson(info, sizeof(info), &track->audio_info));
+                    }
                 }
                 else // video
                 {
@@ -1753,6 +1794,7 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
         OPT_START = 0x200, /* --start, not a transcoding option */
         OPT_FORCED_ONLY = 0x201, /* --forced-only, neither */
         OPT_COVER = 0x202, /* --cover, neither */
+        OPT_LOG = 0x203, /* --log, neither */
         OPT_DTS_AC3 = 0x100,
         OPT_TRUEHD_AC3,
         OPT_DTS_EAC3,
@@ -1768,6 +1810,7 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
         {"start",       required_argument, NULL, OPT_START},
         {"forced-only", no_argument, NULL, OPT_FORCED_ONLY},
         {"cover",       required_argument, NULL, OPT_COVER},
+        {"log",         required_argument, NULL, OPT_LOG},
         {"dts-ac3",     no_argument, NULL, OPT_DTS_AC3},
         {"truehd-ac3",  no_argument, NULL, OPT_TRUEHD_AC3},
         {"dts-eac3",    no_argument, NULL, OPT_DTS_EAC3},
@@ -1842,6 +1885,11 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
             {
                 cover_path_set(optarg);
             }
+            break;
+        case OPT_LOG:
+            /* not fatal: the playback does not depend on it */
+            if (log_file_open(optarg) < 0)
+                printf("--log: cannot write to %s\n", optarg);
             break;
         case 'G':
             g_graphic_sub_path = optarg;
@@ -2261,7 +2309,8 @@ int main(int argc, char* argv[])
     int subtitleTrackIdx = -1;
     int pts_check_nr = 0;
     int subtitleListGen = 0;
-    
+    int audioInfoSentGen = 0;
+
     uint32_t linuxDvbBufferSizeMB = 0; 
     
     char argvBuff[256];
@@ -2286,6 +2335,7 @@ int main(int argc, char* argv[])
     /* seekms: gf/gc take seconds with a fraction (gf123.456), ga<seconds> lands at or after */
     /* br: the stdin command BR (byte counters of the selected video and audio track) */
     /* stall: the message "stall" when the position stands while it plays */
+    /* log: the option --log <file> (and EP3_LOG) is known */
     E2iSendMsg("{\"EPLAYER3_EXTENDED\":{\"version\":%d"
                ",\"start\":1"
                ",\"xcode\":%d"
@@ -2303,6 +2353,7 @@ int main(int argc, char* argv[])
                ",\"seekms\":1"
                ",\"br\":1"
                ",\"stall\":1"
+               ",\"log\":1"
                "}}\n", EXTEPLAYER3_VERSION,
                audio_transcode_caps(),
                hls_segment_caps(), ffmpeg_drm_key_caps());
@@ -2364,6 +2415,8 @@ int main(int argc, char* argv[])
         printf("[--forced-only] only forced subtitle cues: flagged PGS pictures, every cue of a forced track of other formats (stdin so1/so0)\n");
         printf("[--cover path] embedded cover of the file (ID3 APIC, FLAC/Ogg picture, MP4 covr, Matroska cover) written\n");
         printf("               as it is to path, message {\"cover\":{\"file\":...}} or {\"cover\":{}} (\"cover\" in EPLAYER3_EXTENDED)\n");
+        printf("[--log file] every log line (debug levels that are on, errors, messages, status lines) also to file,\n");
+        printf("             as it comes, with the seconds since the system start (also EP3_LOG=file)\n");
         printf("[--start seconds] start position, before the first packet (not for live streams; \"start\" in EPLAYER3_EXTENDED)\n");
         printf("[-h headers] set custom HTTP headers \"Name: value\\r\\nName: value\\r\\n\"\n");
         printf("[-u user-agent] set custom http User-Agent header\n");
@@ -2396,6 +2449,14 @@ int main(int argc, char* argv[])
 #endif
 
     ffmpeg_av_dict_set("fake_last_subtitle", "1", 0);
+
+    /* EP3_LOG: as --log, for front ends that cannot pass an option */
+    {
+        const char *logEnv = getenv("EP3_LOG");
+
+        if (!log_file_is_open() && logEnv && logEnv[0] && log_file_open(logEnv) < 0)
+            printf("EP3_LOG: cannot write to %s\n", logEnv);
+    }
 
     LogStartSummary(argc, argv);
 
@@ -2659,6 +2720,22 @@ int main(int argc, char* argv[])
                 {
                     subtitleListGen = subtitleInfoGen;
                     HandleTracks(g_player->manager->subtitle, (PlaybackCmd_t)-1, "sl");
+                }
+                /* the values of the audio track that plays have changed or
+                 * come only now (channels and sample rate of AAC in MPEG-TS
+                 * from the frame headers, Atmos, a stream that changes its
+                 * layout): a_c again, without a request. Not for the bit
+                 * rate alone, which moves with every packet. */
+                {
+                    int audioInfoGen = container_ffmpeg_audio_info_change_gen();
+
+                    if (audioInfoGen != audioInfoSentGen)
+                    {
+                        audioInfoSentGen = audioInfoGen;
+                        audioInfoOnlyIfChanged = 1;
+                        HandleTracks(g_player->manager->audio, (PlaybackCmd_t)-1, "ac");
+                        audioInfoOnlyIfChanged = 0;
+                    }
                 }
                 if (2 == eac3Restart)
                 {
