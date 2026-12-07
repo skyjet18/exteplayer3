@@ -360,23 +360,91 @@ static void bitrate_bytes_case(void)
 
     container_ffmpeg_get_bitrate_bytes(&v, &a);
     assert(v == -1 && a == -1);
-    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, 0);
-    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, -5);
+    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, &bitratePlayed[1], 0);
+    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, &bitratePlayed[1], -5);
     container_ffmpeg_get_bitrate_bytes(&v, &a);
     assert(v == -1 && a == -1);
-    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, 1000);
-    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, 24);
+    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, &bitratePlayed[1], 1000);
+    bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, &bitratePlayed[1], 24);
     container_ffmpeg_get_bitrate_bytes(&v, &a);
     assert(v == -1 && a == 1024);
     bitrate_video_bytes = UINT32_MAX - 99;
-    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, 100);
+    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 100);
     container_ffmpeg_get_bitrate_bytes(&v, &a);
     assert(v == 0 && a == 1024);
-    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, 4096);
+    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 4096);
     container_ffmpeg_get_bitrate_bytes(&v, &a);
     assert(v == 4096 && a == 1024);
     bitrate_video_bytes = bitrate_audio_bytes = 0;
     bitrate_have_video = bitrate_have_audio = 0;
+    memset(bitratePlayed, 0, sizeof(bitratePlayed));
+}
+
+/* "BR" counts what is played: a file read 10 s ahead gives the bytes up to
+ * the playback position; it stands while the position stands, never goes
+ * back, and goes on from its value after a seek and a PTS jump back. */
+static void bitrate_played_case(void)
+{
+    int64_t v, a;
+    int i;
+
+    memset(bitratePlayed, 0, sizeof(bitratePlayed));
+    container_ffmpeg_get_played_bytes(0, &v, &a);
+    assert(v == -1 && a == -1);
+    for (i = 0; i < 100; i++)
+    {
+        latestPts = (int64_t)i * 9000;                  /* 100 ms apart */
+        bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 1000);
+    }
+    container_ffmpeg_get_played_bytes(0, &v, &a);
+    assert(v == 1000 && a == -1);
+    container_ffmpeg_get_played_bytes(45000, &v, &a);   /* 0.5 s */
+    assert(v == 6000);
+    container_ffmpeg_get_played_bytes(-1, &v, &a);      /* no position: stands */
+    assert(v == 6000);
+    container_ffmpeg_get_played_bytes(0, &v, &a);       /* never back */
+    assert(v == 6000);
+    container_ffmpeg_get_played_bytes(99 * 9000, &v, &a);
+    assert(v == 100000);
+
+    /* packets within 100 ms add to the last sample */
+    latestPts = 99 * 9000 + 4500;
+    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 7);
+    assert(bitratePlayed[0].count == 100);
+    container_ffmpeg_get_played_bytes(99 * 9000, &v, &a);
+    assert(v == 100007);
+
+    /* a seek: the old samples are void, the counter goes on from 100007 */
+    bitrate_played_reset();
+    latestPts = 2700000;                                /* 30 s */
+    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 500);
+    container_ffmpeg_get_played_bytes(99 * 9000, &v, &a);  /* still the old position */
+    assert(v == 100007);
+    container_ffmpeg_get_played_bytes(2700000, &v, &a);
+    assert(v == 100507);
+
+    /* a PTS jump back of more than 1 s: a new start, the counter goes on */
+    latestPts = 0;
+    bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 200);
+    container_ffmpeg_get_played_bytes(0, &v, &a);
+    assert(v == 100707);
+
+    /* more samples than kept: the oldest go, the counter still never goes back */
+    for (i = 1; i <= BITRATE_SAMPLES + 10; i++)
+    {
+        latestPts = (int64_t)i * 9000;
+        bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], 1);
+    }
+    assert(bitratePlayed[0].count == BITRATE_SAMPLES);
+    container_ffmpeg_get_played_bytes(9000, &v, &a);
+    assert(v == 100707);
+    container_ffmpeg_get_played_bytes((int64_t)(BITRATE_SAMPLES + 10) * 9000, &v, &a);
+    assert(v == 100707 + BITRATE_SAMPLES + 10);
+
+    latestPts = 0;
+    bitrate_video_bytes = bitrate_audio_bytes = 0;
+    bitrate_have_video = bitrate_have_audio = 0;
+    memset(bitratePlayed, 0, sizeof(bitratePlayed));
 }
 
 /* MPEG-TS stream_type 0x11 whose codec the short probe lost: set to AAC LATM;
@@ -441,6 +509,7 @@ int main(void)
     latm_codec_case();
     header_channels_case();
     bitrate_bytes_case();
+    bitrate_played_case();
     ac4_pcm_case();
     uint8_t bytes[8];
     dts_dejitter_case(0, 48000, 13, 1);

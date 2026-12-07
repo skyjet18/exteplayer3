@@ -927,21 +927,148 @@ static uint32_t bitrate_audio_bytes;
 static int      bitrate_have_video;
 static int      bitrate_have_audio;
 
-static void bitrate_bytes_add(uint32_t *bytes, int *have, int size)
+/* The answer to "BR" is the bytes PLAYED, not read: the demuxer reads a
+ * local file far ahead of the playback (the decoder buffers of a Vu+ took a
+ * 40 s file within 5 s), the read counters then stood still and the front
+ * end measured 0 kbit/s. Each track keeps samples (last read PTS, read
+ * counter), one per 100 ms of PTS; "BR" gives the read counter of the last
+ * sample at or before the playback position. It goes on from its value
+ * across a seek, a jump back of the PTS (a discontinuity) and the samples
+ * that are cut away, and never goes back: the front end takes the
+ * difference of two readings modulo 2^32. */
+#define BITRATE_SAMPLES     2048
+#define BITRATE_SAMPLE_STEP 9000    /* 100 ms at 90 kHz */
+#define BITRATE_JUMP_BACK   90000   /* PTS going back by more: a discontinuity */
+
+typedef struct
 {
-    if (size <= 0)
-        return;
-    __atomic_store_n(bytes, __atomic_load_n(bytes, __ATOMIC_RELAXED) + (uint32_t)size, __ATOMIC_RELAXED);
-    __atomic_store_n(have, 1, __ATOMIC_RELAXED);
+    int64_t  pts;
+    uint32_t bytes;     /* read counter after the packets up to pts */
+} BitrateSample_t;
+
+typedef struct
+{
+    BitrateSample_t sample[BITRATE_SAMPLES];
+    unsigned int    head;   /* oldest sample */
+    unsigned int    count;
+    uint32_t        ref;    /* read counter at the last restart */
+    uint32_t        base;   /* played counter at the last restart */
+    uint32_t        last;   /* played counter last given */
+} BitratePlayed_t;
+
+static BitratePlayed_t bitratePlayed[2]; /* 0 video, 1 audio */
+static pthread_mutex_t bitratePlayedMutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* under bitratePlayedMutex: the samples start again from the read counter */
+static void bitrate_played_restart(BitratePlayed_t *b, uint32_t readBytes)
+{
+    b->head  = 0;
+    b->count = 0;
+    b->ref   = readBytes;
+    b->base  = b->last;
 }
 
-/* -1 for a track the stream has not had (yet) */
+/* the play thread, after a seek: the samples of the old position are void */
+static void bitrate_played_reset(void)
+{
+    pthread_mutex_lock(&bitratePlayedMutex);
+    bitrate_played_restart(&bitratePlayed[0], __atomic_load_n(&bitrate_video_bytes, __ATOMIC_RELAXED));
+    bitrate_played_restart(&bitratePlayed[1], __atomic_load_n(&bitrate_audio_bytes, __ATOMIC_RELAXED));
+    pthread_mutex_unlock(&bitratePlayedMutex);
+}
+
+static void bitrate_played_add(BitratePlayed_t *b, int64_t pts, uint32_t before, uint32_t after)
+{
+    BitrateSample_t *last;
+
+    if (pts < 0)
+        return;
+    pthread_mutex_lock(&bitratePlayedMutex);
+    last = b->count ? &b->sample[(b->head + b->count - 1) % BITRATE_SAMPLES] : NULL;
+    if (last && pts < last->pts - BITRATE_JUMP_BACK)
+    {
+        bitrate_played_restart(b, before);
+        last = NULL;
+    }
+    if (last && pts < last->pts + BITRATE_SAMPLE_STEP)
+    {
+        last->bytes = after;
+    }
+    else
+    {
+        if (b->count == BITRATE_SAMPLES)
+        {
+            b->head = (b->head + 1) % BITRATE_SAMPLES;
+            b->count--;
+        }
+        b->sample[(b->head + b->count) % BITRATE_SAMPLES].pts = pts;
+        b->sample[(b->head + b->count) % BITRATE_SAMPLES].bytes = after;
+        b->count++;
+    }
+    pthread_mutex_unlock(&bitratePlayedMutex);
+}
+
+/* under bitratePlayedMutex: the played counter at the playback position pos
+ * (90 kHz), -1 if unknown (it stands then) */
+static uint32_t bitrate_played_at(BitratePlayed_t *b, int64_t pos)
+{
+    uint32_t value = b->last;
+    unsigned int i;
+
+    if (pos >= 0)
+    {
+        uint32_t readBytes = b->ref;
+
+        for (i = b->count; i > 0; i--)
+        {
+            const BitrateSample_t *s = &b->sample[(b->head + i - 1) % BITRATE_SAMPLES];
+            if (s->pts <= pos)
+            {
+                readBytes = s->bytes;
+                break;
+            }
+        }
+        value = b->base + (readBytes - b->ref);
+        /* never back (modulo 2^32): a position before the samples kept */
+        if ((int32_t)(value - b->last) < 0)
+            value = b->last;
+    }
+    b->last = value;
+    return value;
+}
+
+static void bitrate_bytes_add(uint32_t *bytes, int *have, BitratePlayed_t *played, int size)
+{
+    uint32_t before;
+
+    if (size <= 0)
+        return;
+    before = __atomic_load_n(bytes, __ATOMIC_RELAXED);
+    __atomic_store_n(bytes, before + (uint32_t)size, __ATOMIC_RELAXED);
+    __atomic_store_n(have, 1, __ATOMIC_RELAXED);
+    bitrate_played_add(played, latestPts, before, before + (uint32_t)size);
+}
+
+/* bytes read: -1 for a track the stream has not had (yet) */
 void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio)
 {
     *video = __atomic_load_n(&bitrate_have_video, __ATOMIC_RELAXED) ?
              (int64_t)__atomic_load_n(&bitrate_video_bytes, __ATOMIC_RELAXED) : -1;
     *audio = __atomic_load_n(&bitrate_have_audio, __ATOMIC_RELAXED) ?
              (int64_t)__atomic_load_n(&bitrate_audio_bytes, __ATOMIC_RELAXED) : -1;
+}
+
+/* bytes played up to the playback position pos (90 kHz, -1 unknown), the
+ * answer to "BR": -1 for a track the stream has not had (yet) */
+void container_ffmpeg_get_played_bytes(int64_t pos, int64_t *video, int64_t *audio)
+{
+    int haveVideo = __atomic_load_n(&bitrate_have_video, __ATOMIC_RELAXED);
+    int haveAudio = __atomic_load_n(&bitrate_have_audio, __ATOMIC_RELAXED);
+
+    pthread_mutex_lock(&bitratePlayedMutex);
+    *video = haveVideo ? (int64_t)bitrate_played_at(&bitratePlayed[0], pos) : -1;
+    *audio = haveAudio ? (int64_t)bitrate_played_at(&bitratePlayed[1], pos) : -1;
+    pthread_mutex_unlock(&bitratePlayedMutex);
 }
 
 /* HDR type of the selected video stream, HEVC_HDR_*. The play thread finds it
@@ -4023,6 +4150,8 @@ static void FFMPEGThread(Context_t *context)
         }
         if (do_seek_target_seconds || do_seek_target_bytes)
         {
+            /* "BR": what was read for the old position is not played */
+            bitrate_played_reset();
             /* The read again of a live TS (-v) goes on with its clock: the
              * stream goes on, what is read twice is skipped by its DTS. A
              * reset there put the DTS behind the last one written. */
@@ -4350,7 +4479,7 @@ static void FFMPEGThread(Context_t *context)
             if (packet_matches_track(videoTrack, cAVIdx,
                                      avContextTab[cAVIdx]->streams[packet.stream_index]))
             {
-                bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, packet.size);
+                bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], packet.size);
                 hevc_hdr_update(context, avContextTab[cAVIdx]->streams[packet.stream_index], &packet);
                 video_live_packet(context, videoTrack, avContextTab[cAVIdx]->streams[packet.stream_index]);
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(56, 34, 100)
@@ -4560,7 +4689,7 @@ static void FFMPEGThread(Context_t *context)
                 uint8_t skipPacket = 0;
                 int64_t mapped_pts;
                 int first_packet = currentAudioPts == -1;
-                bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, packet.size);
+                bitrate_bytes_add(&bitrate_audio_bytes, &bitrate_have_audio, &bitratePlayed[1], packet.size);
                 currentAudioPts = audioTrack->pts = pts = calcPts(cAVIdx, stream, packet.pts);
                 mapped_pts = pts;
                 dts = calcDts(cAVIdx, stream, packet.dts);
