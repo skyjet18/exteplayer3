@@ -33,6 +33,7 @@ static int is_digits(const char *s, int n)
 int main(void)
 {
     char path[] = "log_ring_test_XXXXXX";
+    char logPath[] = "log_file_test_XXXXXX";
     const char *p;
     char *text;
     int silent = 1, level = 0, i, fd;
@@ -64,15 +65,32 @@ int main(void)
     assert(strstr(text, "log_ring_test.c:main"));
     assert(!strstr(text, "debug line that is off"));
 
+    /* --log: no file, an empty path; then every line as it comes */
+    assert(!log_file_is_open());
+    assert(log_file_open("") < 0 && log_file_open("/nonexistent-dir/x.log") < 0);
+    assert(!log_file_is_open());
+    fd = mkstemp(logPath);
+    assert(fd >= 0);
+    close(fd);
+    assert(log_file_open(logPath) == 0 && log_file_is_open());
+
     /* more lines than the ring holds: the last 200 */
     for (i = 0; i < 250; i++)
         log_ring_add("line %d\n", i);
+    log_printf(&level, 10, "debug line that is off\n");
     log_ring_dump("full");
     text = read_file(path);
     assert(strstr(text, "the last 200 lines, full"));
     assert(strstr(text, "line 249\n") && strstr(text, "line 50\n"));
     assert(!strstr(text, "line 49\n") && !strstr(text, "silent error"));
 
+    /* the log file has all 250, one line each with the time, no line of a
+     * level that is off */
+    text = read_file(logPath);
+    assert(strstr(text, "] line 0\n") && strstr(text, "] line 49\n") && strstr(text, "] line 249\n"));
+    assert(text[0] == '[' && !strstr(text, "debug line that is off") && !strstr(text, "\n\n"));
+
+    unlink(logPath);
     unlink(path);
     printf("log ring: ok\n");
     return 0;

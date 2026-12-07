@@ -16,6 +16,9 @@ void log_ring_add(const char *fmt, ...) __attribute__((format(__printf__, 1, 2))
 void log_ring_addv(const char *fmt, va_list vl);
 void log_ring_dump(const char *reason);
 void log_ring_set_path(const char *path);
+/* --log <file> / EP3_LOG: every line of the ring also written to file as it comes; -1 if it cannot be opened */
+int log_file_open(const char *path);
+int log_file_is_open(void);
 void log_ring_install_crash_handler(void);
 /* error lines go to the ring also when the module is silent; printed with the printf of the caller */
 #define log_error(silent, fmt, x...) do { const char *log_line_ = log_format("[%s:%s] " fmt, __FILE__, __FUNCTION__, ## x); if(!(*silent)) printf("%s%s", log_time_prefix(), log_line_); } while (0)
