@@ -1659,6 +1659,14 @@ stdout and ends the player with exit code 1.
 - **Status line** every 5 s while playing (with `LOG_TIME` printed):
   position, last PTS read, bytes read of the video and audio track, paused
   or seeking.
+- **Stalls:** when the position stands for 2 s while it plays (not paused,
+  seeking, switching the audio, winding, in slow motion or at the end of the
+  input), the line `[main] stall: position ... stands for ... ms, read ahead
+  ... ms` and, when it runs again, `[main] stall end after ... ms, ... bytes
+  read meanwhile`. Nothing read ahead and no bytes meanwhile: the input
+  (network, server); bytes read while the position stood: the decoder or the
+  driver. The same as the message `stall` for front ends;
+  `EP3_STALL_MS=<ms>` sets the 2 s, `0` turns both off.
 - **HTTP errors** and segments that could not be opened, also without any
   debug level, as one line `{"log":"ffmpeg: HTTP error 403 Forbidden (last
   opened: https://host/path/seg12.ts)"}` (the URL without its query, the
@@ -1722,6 +1730,7 @@ All messages are single lines on stderr.
 | `OUTPUT_OPEN`, `PLAYBACK_PLAY` | start of the playback, then `v_c`, `a_l`, `a_c`, `s_l`, `s_c` (`a_s`, `s_s` with `-t`, `-9`), `c_l` |
 | `FF_ERROR` | `msg`, `code`: open or read error, see [HTTP input](#-http-input-hls-options-and-stall-limits); `"code":-13` with `No key for KID <kid> (video)` before the stop of a video without a key |
 | `reconnect` | `at`, `delay`: FFmpeg's http input opens its connection again at byte `at` after `delay` seconds, see [HTTP input](#-http-input-hls-options-and-stall-limits) |
+| `stall` | `{"stall":{"s":1,"ahead":<ms>}}`: the position stands for 2 s while it plays, `ahead` is what was read past it (`-1` unknown); `{"stall":{"s":0,"ms":<ms>,"bytes":<n>}}`: it runs again (or was paused, seeked, stopped), how long it stood and the bytes read meanwhile. A front end may show a waiting sign with it; see [Logs for bug reports](#-logs-for-bug-reports) |
 | `a_l`, `a_c`, `s_l`, `s_c`, `v_l`, `v_c`, `v_e` | tracks, see [Adaptive playback and metadata](#-adaptive-playback-and-metadata) |
 | | audio `a_l`/`a_c`: `id`, `e`, `n`, `c`, `d`, `t`, `sr`, `br`, `cl`, `bps`; subtitles `s_l`/`s_c`: `id`, `e`, `n`, `f`, `t`; `v_c`: `id`, `e`, `n`, `w`, `h`, `f`, `p`, `an`, `ad`, `hdr`, `pr`, `bd`, `br`, `dv`, `cr`, `tc`; `v_l` entries: `id`, `e`, `n`, `pr`, `bd`, `br`, `dv`, `cr`, `tc` |
 | `c_l` | chapters: `{"c_l":[{"id","s","e","t"}]}` (ms), see [Chapters](#-chapters) |
@@ -1763,6 +1772,7 @@ default of `0` (`.get(key, 0)`) and test the feature, not the version.
 | `c_l` | `1` | chapters: `c_l` after the track lists, stdin `cl`, see [Chapters](#-chapters) | 187 |
 | `seekms` | `1` | `gc`/`gf` take a fraction of a second (`gf754.321`), `ga<seconds>` lands on the first keyframe at or after the position | 187 |
 | `br` | `1` | stdin `BR` (byte counters of the selected video and audio track, answer `BR`), see [stdin commands](#-stdin-commands); ServiceApp uses it for its live bit rate | after 188 |
+| `stall` | `1` | the message `stall` when the position stands while it plays, see [JSON messages](#-json-messages) | after 188 |
 
 The version number does not change with every feature: keys added after a release come in builds that still report the previous version (e.g. most keys above came in builds that reported 186 before the release of 187). A front end should therefore test the key, not the version.
 
@@ -1781,6 +1791,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_AC3_48K` | `0`: no AC-3 encoding of AC-3/E-AC-3 that is not at 48 kHz on a Dreambox, see [Optional audio transcoding](#-optional-audio-transcoding) |
 | `EP3_EAC3_RESTART` | DD+ passthrough restart, see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
 | `EP3_EAC3_RESEEK_MS` | second seek after the DD+ passthrough restart (ms, `0` = none), see [DD+ passthrough restart](#-dd-passthrough-restart-on-vu-ultimo-4k-and-duo-4k-se) |
+| `EP3_STALL_MS` | position standing this long while it plays is a stall (default `2000`, `0` = off), see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_OUTPUT_PACING_MS` | software playback clock, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_NO_CLEAR` | HiSilicon only, `1`: no decoder buffer clears at the open and the video start |
