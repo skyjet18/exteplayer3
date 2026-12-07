@@ -136,6 +136,20 @@ static inline void PlayThreadSetRunning(int32_t running)
     __atomic_store_n(&hasPlayThreadStarted, running, __ATOMIC_RELEASE);
 }
 
+/* 1 while the play thread has read to the end and waits for the decoders to
+ * play out what they have: the position stands then without a stall. */
+static int32_t readAtEnd = 0;
+
+static inline void ReadAtEndSet(int32_t atEnd)
+{
+    __atomic_store_n(&readAtEnd, atEnd, __ATOMIC_RELAXED);
+}
+
+int container_ffmpeg_read_at_end(void)
+{
+    return __atomic_load_n(&readAtEnd, __ATOMIC_RELAXED);
+}
+
 static AVFormatContext *avContextTab[IPTV_AV_CONTEXT_MAX_NUM] = {NULL, NULL};
 static int32_t use_custom_io[IPTV_AV_CONTEXT_MAX_NUM] = {0, 0};
 static AVDictionary *g_avio_opts = NULL;
@@ -3821,6 +3835,7 @@ static void FFMPEGThread(Context_t *context)
     UpdateTracksFn awaitAudio = lateAudioUpdate;
     int startAudio = 0;
     int8_t isWaitingForFinish = 0;
+    ReadAtEndSet(0);
     while ( context && context->playback && context->playback->isPlaying )
     {
         /* When user press PAUSE we call pause on AUDIO and VIDEO decoders,
@@ -3929,6 +3944,7 @@ static void FFMPEGThread(Context_t *context)
                 lastVideoDts = lastAudioDts = -1;
             }
             isWaitingForFinish = 0;
+            ReadAtEndSet(0);
             seek_finish_timeout();
             if (do_seek_target_seconds)
             {
@@ -4092,6 +4108,7 @@ static void FFMPEGThread(Context_t *context)
             seekVideoKeyPts = INVALID_PTS_VALUE;
             seekVideoSkipped = 0;
             isWaitingForFinish = 0;
+            ReadAtEndSet(0);
         }
 #endif
 
@@ -5153,6 +5170,7 @@ static void FFMPEGThread(Context_t *context)
             if(!is_finish_timeout() && !context->playback->isTSLiveMode)
             {
                 isWaitingForFinish = 1;
+                ReadAtEndSet(1);
                 update_finish_timeout();
                 releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                 usleep(100000);

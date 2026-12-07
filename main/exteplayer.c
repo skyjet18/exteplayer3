@@ -67,6 +67,7 @@ extern int32_t ffmpeg_drm_key_stop(void);
 extern int  container_ffmpeg_audio_info_gen(void);
 extern int  container_ffmpeg_subtitle_info_gen(void);
 extern void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio);
+extern int  container_ffmpeg_read_at_end(void);
 extern int32_t container_ffmpeg_chapters(void (*fn)(void *opaque, int32_t id, const ContainerChapter_t *chapter), void *opaque);
 extern int  container_ffmpeg_audio_live_info(int32_t track_id, int *channels, const char **description,
                                               AudioStreamInfo_t *info);
@@ -555,6 +556,91 @@ static void LogStatus(void)
     log_write(LOG_TIME != 0, "[main] status: position %"PRId64" ms, last read %"PRId64" ms, bytes v %"PRId64" a %"PRId64"%s%s\n",
               pts >= 0 ? pts / 90 : -1, lastPts >= 0 ? lastPts / 90 : -1, vbytes, abytes,
               g_player->playback->isPaused ? ", paused" : "", g_player->playback->isSeeking ? ", seeking" : "");
+}
+
+/* A stall: the position stands for EP3_STALL_MS (default 2000 ms, 0 = off)
+ * while it plays, after it had run. Not while paused, seeking, switching the
+ * audio, winding or in slow motion, nor at the end of the input, where the
+ * position stands while the decoders play out. Sent as
+ *   {"stall":{"s":1,"ahead":<ms>}}  ahead: data read past the position, -1 unknown
+ *   {"stall":{"s":0,"ms":<ms>,"bytes":<n>}}  how long, bytes read meanwhile
+ * and written to the last lines: no data and nothing ahead is the input,
+ * data read meanwhile with the position standing is the decoder. */
+#define STALL_DEFAULT_MS 2000
+
+static int64_t StallBytes(void)
+{
+    int64_t vbytes = -1, abytes = -1;
+
+    container_ffmpeg_get_bitrate_bytes(&vbytes, &abytes);
+    return (vbytes > 0 ? vbytes : 0) + (abytes > 0 ? abytes : 0);
+}
+
+static void StallEnd(int64_t nowMs, int64_t sinceMs, int64_t bytesAtStart)
+{
+    /* the counters are 32 bit and wrap */
+    int64_t bytes = (StallBytes() - bytesAtStart) & 0xFFFFFFFFLL;
+
+    log_write(LOG_TIME != 0, "[main] stall end after %"PRId64" ms, %"PRId64" bytes read meanwhile\n",
+              nowMs - sinceMs, bytes);
+    E2iSendMsg("{\"stall\":{\"s\":0,\"ms\":%"PRId64",\"bytes\":%"PRId64"}}\n", nowMs - sinceMs, bytes);
+}
+
+static void StallCheck(void)
+{
+    static int limitMs = -1;
+    static int64_t refPts = -1, refMs, stallBytes;
+    static int ran, stalled;
+    PlaybackHandler_t *pb = g_player ? g_player->playback : NULL;
+    struct timespec now;
+    int64_t nowMs, pts = -1;
+
+    if (limitMs < 0)
+    {
+        const char *env = getenv("EP3_STALL_MS");
+        limitMs = env ? atoi(env) : STALL_DEFAULT_MS;
+        if (limitMs < 0)
+            limitMs = 0;
+    }
+    if (!limitMs || !pb)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    nowMs = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    if (!pb->isPlaying || pb->isPaused || pb->isSeeking || pb->isAudioSwitching ||
+        pb->isForwarding || pb->BackWard || pb->SlowMotion || container_ffmpeg_read_at_end() ||
+        pb->Command(g_player, PLAYBACK_PTS, &pts) != 0 || pts < 0)
+    {
+        if (stalled)
+            StallEnd(nowMs, refMs, stallBytes);
+        stalled = 0;
+        refPts = -1; /* the position may jump: start again */
+        return;
+    }
+    if (pts != refPts)
+    {
+        if (refPts >= 0)
+            ran = 1;
+        if (stalled)
+            StallEnd(nowMs, refMs, stallBytes);
+        stalled = 0;
+        refPts = pts;
+        refMs = nowMs;
+        return;
+    }
+    if (ran && !stalled && nowMs - refMs >= limitMs)
+    {
+        int64_t lastPts = -1, ahead = -1;
+
+        if (g_player->container && g_player->container->selectedContainer &&
+            g_player->container->selectedContainer->Command(g_player->container, CONTAINER_LAST_PTS, &lastPts) == 0 &&
+            lastPts >= 0)
+            ahead = lastPts > pts ? (lastPts - pts) / 90 : 0;
+        stalled = 1;
+        stallBytes = StallBytes();
+        log_write(LOG_TIME != 0, "[main] stall: position %"PRId64" ms stands for %"PRId64" ms, read ahead %"PRId64" ms\n",
+                  pts / 90, nowMs - refMs, ahead);
+        E2iSendMsg("{\"stall\":{\"s\":1,\"ahead\":%"PRId64"}}\n", ahead);
+    }
 }
 
 static void LogRingAtExit(void)
@@ -2199,6 +2285,7 @@ int main(int argc, char* argv[])
     /* c_l: the chapters (c_l at the open, stdin command cl) */
     /* seekms: gf/gc take seconds with a fraction (gf123.456), ga<seconds> lands at or after */
     /* br: the stdin command BR (byte counters of the selected video and audio track) */
+    /* stall: the message "stall" when the position stands while it plays */
     E2iSendMsg("{\"EPLAYER3_EXTENDED\":{\"version\":%d"
                ",\"start\":1"
                ",\"xcode\":%d"
@@ -2215,6 +2302,7 @@ int main(int argc, char* argv[])
                ",\"c_l\":1"
                ",\"seekms\":1"
                ",\"br\":1"
+               ",\"stall\":1"
                "}}\n", EXTEPLAYER3_VERSION,
                audio_transcode_caps(),
                hls_segment_caps(), ffmpeg_drm_key_caps());
@@ -2585,6 +2673,7 @@ int main(int argc, char* argv[])
                     if (Eac3ReseekCheck(&waitMs))
                         continue;
                     LogStatus();
+                    StallCheck();
                     kbhit(waitMs);
                 }
                 continue;
