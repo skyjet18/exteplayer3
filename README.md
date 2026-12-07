@@ -1717,7 +1717,7 @@ track switch or list waits for the reading thread.
 | `s<id>`, `si<index>`, `s-1` | switch subtitles, `-1` off | `{"s_s":{"id":...,"sts":...}}` |
 | `vl`, `vc` | video track list, current video track | `v_l`, `v_c` |
 | `cl` | chapters | `c_l` |
-| `BR` | byte counters for a live bit rate: the compressed bytes the demuxer has read so far for the selected video and audio track (whichever track was selected at the time, for the whole process; a track switch or a seek does not reset them). 32 bit, they wrap at 4 GiB: take the difference of two readings modulo 2^32. `-1` while the stream has had no such track, so also during the open. Only `BR` itself (upper case, nothing after it) | `{"BR":{"v":<bytes>,"a":<bytes>}}` |
+| `BR` | byte counters for a live bit rate: the compressed bytes of the selected video and audio track played so far, that is read up to the playback position (whichever track was selected at the time, for the whole process; a track switch or a seek does not reset them). Not what the demuxer has read: it reads a local file far ahead (a Vu+ took a 40 s file within 5 s), the counters of the read bytes then stood still and gave 0 kbit/s. They stand while paused and never go back. 32 bit, they wrap at 4 GiB: take the difference of two readings modulo 2^32. `-1` while the stream has had no such track, so also during the open. Only `BR` itself (upper case, nothing after it) | `{"BR":{"v":<bytes>,"a":<bytes>}}` |
 | `dk <kid>:<key>`, `dk <kid>:-` | CENC key of a KID, or none; several pairs per line, also keys that were not asked for | `{"DRM_KEY":{"kid":...,"sts":...}}` for an asked KID |
 
 The end of a command pipe acts as `q`, see the notes on stdin above. A

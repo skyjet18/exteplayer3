@@ -68,6 +68,7 @@ extern int  container_ffmpeg_audio_info_gen(void);
 extern int  container_ffmpeg_audio_info_change_gen(void);
 extern int  container_ffmpeg_subtitle_info_gen(void);
 extern void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio);
+extern void container_ffmpeg_get_played_bytes(int64_t pos, int64_t *video, int64_t *audio);
 extern int  container_ffmpeg_read_at_end(void);
 extern int32_t container_ffmpeg_chapters(void (*fn)(void *opaque, int32_t id, const ContainerChapter_t *chapter), void *opaque);
 extern int  container_ffmpeg_audio_live_info(int32_t track_id, int *channels, const char **description,
@@ -1209,13 +1210,17 @@ static int IsByteCounterCommand(const char *cmd)
 }
 
 /* The answer to "BR": the compressed bytes of the selected video and audio
- * track so far, 32 bit and wrapping, -1 for no such track. The format is the
- * one of OpenBH, which ServiceApp reads. */
+ * track played so far (up to the playback position, not as far as the
+ * demuxer has read ahead), 32 bit and wrapping, -1 for no such track. The
+ * format is the one of OpenBH, which ServiceApp reads. */
 static void SendByteCounters(void)
 {
-    int64_t vbytes = -1, abytes = -1;
+    int64_t vbytes = -1, abytes = -1, pos = -1;
 
-    container_ffmpeg_get_bitrate_bytes(&vbytes, &abytes);
+    if (!g_player || !g_player->playback || !g_player->playback->isPlaying ||
+        g_player->playback->Command(g_player, PLAYBACK_PTS, &pos) != 0)
+        pos = -1;
+    container_ffmpeg_get_played_bytes(pos, &vbytes, &abytes);
     E2iSendMsg("{\"BR\":{\"v\":%"PRId64",\"a\":%"PRId64"}}\n", vbytes, abytes);
 }
 
