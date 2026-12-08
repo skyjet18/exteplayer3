@@ -6043,7 +6043,7 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
                     av_dict_set(&avio_opts, "headers", "\r\n", AV_DICT_APPEND);
                 }
             }
-            av_dict_set(&avio_opts, "headers", "X-DRM-Api-Level: 2\r\n", AV_DICT_APPEND);
+            av_dict_set(&avio_opts, "headers", "X-DRM-Api-Level: 3\r\n", AV_DICT_APPEND);
         }
     }
 
