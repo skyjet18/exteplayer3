@@ -1,6 +1,7 @@
 """The retry of a transient http(s) open failure, with the host player against
 a loopback HTTP server that fails the first requests of a resource: 503, an
-HTML error page under 200, a closed connection; a server that always fails;
+HTML error page under 200, a closed connection, no answer for longer than the
+timeout; a server that always fails;
 q in the pause between two attempts; CENC keys (--key, --key-request) on a
 retried open."""
 
@@ -23,6 +24,10 @@ import integration  # noqa: E402  (Player, drm_play, sine_played)
 
 # FFERRTAG(0xF8,'5','X','X'): AVERROR_HTTP_SERVER_ERROR
 AVERROR_HTTP_SERVER_ERROR = -(0xF8 | ord("5") << 8 | ord("X") << 16 | ord("X") << 24)
+# -T of the silent server case: above the retry window of 10 s, so the
+# first attempt ends after the window
+SILENT_TIMEOUT_MS = 11000
+SILENT_S = 14
 
 
 class State:
@@ -82,6 +87,11 @@ def make_handler(root, state):
                 self.wfile.write(body)
                 return
             if mode == "close":
+                self.close_connection = True
+                return
+            if mode == "silent":
+                # no answer at all, longer than the player's timeout
+                time.sleep(SILENT_S)
                 self.close_connection = True
                 return
             file = root / path.lstrip("/")
@@ -154,6 +164,38 @@ def plays(args, url, state, path, expected_failed, label):
     print(f"PASS {label}: {expected_failed} failed + 1 good open request(s) of {path} "
           f"({state.count(path)} requests of it in all), retry log lines {retries}, "
           f"gaps between the failed answers {gaps} s, position {ms} ms")
+
+
+def silent_first_request(args, url, state, path):
+    """an IPTV server that answers the first request of a channel nobody
+    watches with nothing, and the next one at once: the timeout ends the
+    first attempt after the retry window, one more attempt still comes"""
+    player = integration.Player(args.player, "-L", "FFMPEG_SILENT:0", "-T", str(SILENT_TIMEOUT_MS), url)
+    log = None
+    try:
+        deadline = time.monotonic() + SILENT_TIMEOUT_MS / 1000 + 15
+        while time.monotonic() < deadline and not any("PLAYBACK_PLAY" in m for m in player.messages):
+            time.sleep(0.1)
+        assert any("PLAYBACK_PLAY" in m for m in player.messages), player.messages[-10:]
+        deadline, ms = time.monotonic() + 8, 0
+        while time.monotonic() < deadline and ms < 600:
+            player.command("j")
+            time.sleep(0.2)
+            ms = integration.video_ms(player.messages)
+        log = stopped_log(player)
+    finally:
+        if log is None:
+            player.stop()
+    errors = [m for m in player.messages if "FF_ERROR" in m]
+    times = [t for t, p in state.requests if p == path]
+    assert ms >= 600, (ms, player.messages[-10:])
+    assert not errors, errors
+    assert len(state.failed) == 1 and len(times) >= 2, state.requests
+    gap = times[1] - times[0]
+    assert gap >= 10, gap
+    assert log.count("trying again") == 1, log[-3000:]
+    print(f"PASS a server silent for {SILENT_S} s on the first request (-T {SILENT_TIMEOUT_MS}): "
+          f"second request {gap:.1f} s after the first, after the retry window, position {ms} ms")
 
 
 def fails_always(args, url, state, path):
@@ -272,6 +314,8 @@ def main():
                                        ("close", 1, "HLS master playlist, a closed connection")):
                 state.reset("/hls/master.m3u8", mode, fails)
                 plays(args, base + "/hls/master.m3u8", state, "/hls/master.m3u8", fails, label)
+            state.reset("/media.mkv", "silent", 1)
+            silent_first_request(args, base + "/media.mkv", state, "/media.mkv")
             state.reset("/media.mkv", "503", -1)
             fails_always(args, base + "/media.mkv", state, "/media.mkv")
             state.reset("/media.mkv", "503", -1)

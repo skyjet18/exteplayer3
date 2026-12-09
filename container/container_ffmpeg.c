@@ -3095,7 +3095,8 @@ static int network_read_retry(int64_t start, int64_t now)
  * or closed before the answer (AVERROR_EOF).
  * At most OPEN_HTTP_ATTEMPTS in all, after a pause of OPEN_HTTP_RETRY_PAUSE_MS
  * times the attempt, and no new attempt once the first one started more than
- * the http timeout (-T, 10 s by default, at least that) ago. */
+ * the http timeout (-T, 10 s by default, at least that) ago, except one more
+ * after a timeout (ETIMEDOUT: the server sent nothing). */
 #define OPEN_HTTP_ATTEMPTS        3
 #define OPEN_HTTP_RETRY_PAUSE_MS  500
 #define OPEN_HTTP_RETRY_WINDOW_MS 10000
@@ -6324,6 +6325,7 @@ static int open_input_retrying(Context_t *context, int32_t AVIdx, const char *fi
     uint32_t window = p->httpTimeout > OPEN_HTTP_RETRY_WINDOW_MS ? p->httpTimeout : OPEN_HTTP_RETRY_WINDOW_MS;
     int64_t start = av_gettime_relative();
     int attempt, err;
+    int lateRetry = 0;
 
     if (http && av_dict_copy(&saved, *opts, 0) < 0)
     {
@@ -6337,9 +6339,20 @@ static int open_input_retrying(Context_t *context, int32_t AVIdx, const char *fi
             break;
         if ((av_gettime_relative() - start) / 1000 >= (int64_t)window)
         {
-            ffmpeg_err("open failed %d after %u s, not tried again: %s\n",
-                       err, (unsigned)((av_gettime_relative() - start) / AV_TIME_BASE), filename);
-            break;
+            /* A server that sent nothing within the timeout gets one more
+             * attempt also after the window: IPTV servers that serve a
+             * channel nobody watches only to the next request, after the
+             * first one waited in vain. */
+            if (err == AVERROR(ETIMEDOUT) && !lateRetry)
+            {
+                lateRetry = 1;
+            }
+            else
+            {
+                ffmpeg_err("open failed %d after %u s, not tried again: %s\n",
+                           err, (unsigned)((av_gettime_relative() - start) / AV_TIME_BASE), filename);
+                break;
+            }
         }
         ffmpeg_err("open failed %d (attempt %d of %d), trying again: %s\n",
                    err, attempt, OPEN_HTTP_ATTEMPTS, filename);

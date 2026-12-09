@@ -628,7 +628,10 @@ connection reset (`ECONNRESET`) or closed before the answer (`AVERROR_EOF`),
 attempts in all, after a pause of 0.5 s and then 1 s, with a new format
 context and the same options; no new attempt once the first one started
 more than `-T` (at least 10 s) ago, nor after the stall limit has ended an
-attempt. `q` during an attempt or a pause ends the open at once. Other
+attempt. Only a timeout (`ETIMEDOUT`: the server sent nothing within `-T`)
+gets one more attempt after that: some IPTV servers send nothing to the
+first request of a channel nobody watches and serve the next one at once.
+`q` during an attempt or a pause ends the open at once. Other
 errors (404, 403 ...) and other protocols get one attempt as before. Only the
 error of the last attempt is sent as `FF_ERROR`; with `-L FFMPEG_SILENT:0`
 each retry is logged (`open failed <err> (attempt 1 of 3), trying again`),
