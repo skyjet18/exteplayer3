@@ -1472,8 +1472,12 @@ static bool LinuxDvbClearRestartsDecoder(int streamType, bool eac3Box)
      * decoder on these boxes is only ever flushed by a clear. */
     if (AUDIOTYPE_AC3_PLUS == streamType && eac3Box)
         return false;
+    /* AAC (ADTS): after a seek a clear alone left the decoder at the PTS it
+     * had decoded ahead before the seek, about 6 s past the target, and the
+     * position stood there until a later seek (Vu+ Uno 4K SE: 5.1, 7.1,
+     * 96 kHz and stereo 44.1 kHz; AAC decoded in software was right). */
     return AUDIOTYPE_AC3 == streamType || AUDIOTYPE_AC3_PLUS == streamType ||
-           AUDIOTYPE_DTS == streamType;
+           AUDIOTYPE_DTS == streamType || AUDIOTYPE_AAC_PLUS == streamType;
 }
 
 int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
