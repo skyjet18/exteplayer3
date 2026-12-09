@@ -3174,6 +3174,88 @@ static int fast_http_ts_seek(AVFormatContext *av, int64_t relative_us)
     return avformat_seek_file(av, -1, INT64_MIN, target, INT64_MAX, AVSEEK_FLAG_BYTE);
 }
 
+/* An http(s) server that answers a Range with 206 and the Content-Range
+ * asked for, but sends the data from an earlier byte (an Xtream catch-up
+ * server behind a redirect sends from the start of the minute the range
+ * falls in, the first minute from byte 0): a seek played up to a minute
+ * before the target, a seek in the first minute the start of the file.
+ * The first packet after a seek tells: far before the target, the packets
+ * up to the target are dropped, up to a video keyframe at or after it. */
+#define FAKE_RANGE_MIN_TARGET_US (10 * AV_TIME_BASE) /* a target this far from the start is checked */
+#define FAKE_RANGE_START_US      (3 * AV_TIME_BASE)  /* a first packet this close to the start: read from byte 0 */
+#define FAKE_RANGE_SHORT_US      (10 * AV_TIME_BASE) /* a first packet this far before the target: read on to it */
+
+/* All times count from the start of the input (its start_time). */
+typedef struct
+{
+    int64_t checkUs;      /* the target of the seek to check, AV_NOPTS_VALUE: none */
+    int64_t skipUntilUs;  /* packets before it are dropped, AV_NOPTS_VALUE: none */
+    int     skipWaitKey;  /* then also the video up to a keyframe */
+} FakeRange_t;
+
+static FakeRange_t fakeRange;
+
+static void fake_range_reset(FakeRange_t *f)
+{
+    f->checkUs = f->skipUntilUs = AV_NOPTS_VALUE;
+    f->skipWaitKey = 0;
+}
+
+/* a progressive http(s) input: not HLS or DASH, which seek by segments */
+static int fake_range_input(const AVFormatContext *av)
+{
+    return av && av->url && av->iformat &&
+           (!strncmp(av->url, "http://", 7) || !strncmp(av->url, "https://", 8)) &&
+           strcmp(av->iformat->name, "hls") && strcmp(av->iformat->name, "dash");
+}
+
+/* a seek of the first context to target_us: its first packet is checked */
+static void fake_range_seek(FakeRange_t *f, int64_t target_us, int checked_input)
+{
+    fake_range_reset(f);
+    if (checked_input && target_us >= FAKE_RANGE_MIN_TARGET_US)
+        f->checkUs = target_us;
+}
+
+/* A packet of the first context at t_us (AV_NOPTS_VALUE: no time): 0 keep
+ * it, 1 drop it, 2 drop it and read again from byte 0: the start of the
+ * file came, and the answer ends the length of the range after where it
+ * starts, before a target in the second half of a server that sends byte 0
+ * for any range. have_video: the input has a video track to wait for a
+ * keyframe of. */
+static int fake_range_packet(FakeRange_t *f, int64_t t_us,
+                             int have_video, int is_video, int is_key)
+{
+    if (t_us == AV_NOPTS_VALUE)
+        return f->skipUntilUs != AV_NOPTS_VALUE;
+    if (f->checkUs != AV_NOPTS_VALUE)
+    {
+        int fromStart = t_us < FAKE_RANGE_START_US;
+
+        if (fromStart || t_us < f->checkUs - FAKE_RANGE_SHORT_US)
+        {
+            ffmpeg_err("seek to %"PRId64" us landed at %"PRId64" us: the server sent "
+                       "data before the range, reads on to the target%s\n",
+                       f->checkUs, t_us, fromStart ? " from byte 0" : "");
+            f->skipUntilUs = f->checkUs;
+            f->skipWaitKey = 1;
+        }
+        f->checkUs = AV_NOPTS_VALUE;
+        if (fromStart)
+            return 2;
+    }
+    if (f->skipUntilUs == AV_NOPTS_VALUE)
+        return 0;
+    if (t_us < f->skipUntilUs)
+        return 1;
+    if (f->skipWaitKey && have_video && (!is_video || !is_key))
+        return 1;
+    ffmpeg_printf(10, "read on to %"PRId64" us\n", t_us);
+    f->skipUntilUs = AV_NOPTS_VALUE;
+    f->skipWaitKey = 0;
+    return 0;
+}
+
 static char *json_escape_metadata(const char *text)
 {
     const uint8_t *p = (const uint8_t *)text, *end = p + strlen(text);
@@ -4060,6 +4142,7 @@ static void FFMPEGThread(Context_t *context)
     trickHold = false;
 #endif
     ls_default = STB_DREAMBOX == GetSTBType();
+    fake_range_reset(&fakeRange);
     ptsClock.preserve_timeline = context->playback->isDash;
     pts_clock_reset(&ptsClock, 0);
     if (avContextTab[0] && (use_custom_io[0] || avContextTab[0]->duration > 0) &&
@@ -4391,6 +4474,12 @@ static void FFMPEGThread(Context_t *context)
                         if (avContextTab[i]->start_time != AV_NOPTS_VALUE)
                         {
                             target_us = av_sat_add64(target_us, avContextTab[i]->start_time);
+                        }
+                        if (i == 0)
+                        {
+                            /* a server that sends data before the range: see fake_range_packet() */
+                            fake_range_seek(&fakeRange, relative_us,
+                                            !zero_seek && !use_custom_io[0] && fake_range_input(avContextTab[0]));
                         }
                         if (!(zero_seek && !use_custom_io[i] && avContextTab[i]->duration <= 0) &&
                             (zero_seek || seek_after || fast_http_ts_seek(avContextTab[i], relative_us) < 0))
@@ -4734,6 +4823,33 @@ static void FFMPEGThread(Context_t *context)
             }
 
             ffmpeg_printf(200, "packet.size %d - index %d\n", packet.size, pid);
+
+            /* a server that sends data before the range of a seek: see fake_range_packet() */
+            if (cAVIdx == 0 && avContextTab[0]->streams[packet.stream_index]->discard != AVDISCARD_ALL)
+            {
+                AVStream *st = avContextTab[0]->streams[packet.stream_index];
+                int64_t ts = packet.pts != AV_NOPTS_VALUE ? packet.pts : packet.dts;
+                int64_t t_us = AV_NOPTS_VALUE;
+
+                if (ts != AV_NOPTS_VALUE)
+                {
+                    t_us = av_rescale_q(ts, st->time_base, AV_TIME_BASE_Q);
+                    if (avContextTab[0]->start_time != AV_NOPTS_VALUE)
+                        t_us -= avContextTab[0]->start_time;
+                }
+                int fakeRangeDrop = fake_range_packet(&fakeRange, t_us, videoTrack != NULL && videoTrack->AVIdx == 0,
+                                                      packet_matches_track(videoTrack, 0, st),
+                                                      (packet.flags & AV_PKT_FLAG_KEY) != 0);
+                if (fakeRangeDrop)
+                {
+                    wrapped_packet_unref(&packet);
+                    if (fakeRangeDrop == 2 &&
+                        avformat_seek_file(avContextTab[0], -1, INT64_MIN, 0, INT64_MAX, AVSEEK_FLAG_BYTE) < 0)
+                        ffmpeg_err("seek to the start failed\n");
+                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                    continue;
+                }
+            }
 
 #ifdef HAVE_KEYFRAME_TRICK
             if (trickSpeed && trickSought && trickCheckUs != AV_NOPTS_VALUE && cAVIdx == 0)
