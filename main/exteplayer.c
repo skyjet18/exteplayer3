@@ -1914,7 +1914,9 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
         case 'a':
         {
             int flag = atoi(optarg);
-            printf("Software decoder will be used for AAC codec\n");
+            /* -a 0 is the decoder of the box (ServiceApp passes it) */
+            printf("AAC: %s decoder, AAC LATM: %s decoder\n",
+                   flag & 0x01 ? "software" : "receiver", flag & 0x02 ? "software" : "receiver");
             aac_software_decoder_set(flag & 0x01);
             aac_latm_software_decoder_set(flag & 0x02);
             break;
@@ -1928,15 +1930,15 @@ static int ParseParams(int argc,char* argv[], PlayFiles_t *playbackFiles, int *p
             eac3_software_decoder_set(1);
             break;
         case 'A':
-            printf("Software decoder will be used for AMR codec\n");
+            printf("Software decoder for AMR: %s\n", atoi(optarg) ? "on" : "off");
             amr_software_decoder_set(atoi(optarg));
             break;
         case 'V':
-            printf("Software decoder will be used for VORBIS codec\n");
+            printf("Software decoder for VORBIS: %s\n", atoi(optarg) ? "on" : "off");
             vorbis_software_decoder_set(atoi(optarg));
             break;
         case 'U':
-            printf("Software decoder will be used for OPUS codec\n");
+            printf("Software decoder for OPUS: %s\n", atoi(optarg) ? "on" : "off");
             opus_software_decoder_set(atoi(optarg));
             break;
         case '3':
