@@ -238,6 +238,34 @@ static void header_channels_case(void)
         audio_live_header_channels(8, &stream, adts, sizeof(adts));
     assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 6);
     assert(!container_ffmpeg_audio_live_info(7, &channels, &description, &info));
+    /* read ahead of the playback: a change waits for its PTS */
+    container_ffmpeg_audio_live_position(10 * 90000);
+    adts[2] = 0x50;
+    adts[3] = 0x80;                             /* channel_configuration 2 */
+    audio_live_read_pts = 40 * 90000;
+    for (i = 0; i < 3; i++)
+        audio_live_header_channels(8, &stream, adts, sizeof(adts));
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 6);
+    adts[2] = 0x51;                             /* 6 again at 80 s */
+    audio_live_read_pts = 80 * 90000;
+    for (i = 0; i < 3; i++)
+        audio_live_header_channels(8, &stream, adts, sizeof(adts));
+    container_ffmpeg_audio_live_position(39 * 90000);
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 6);
+    container_ffmpeg_audio_live_position(40 * 90000);
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 2);
+    container_ffmpeg_audio_live_position(80 * 90000);
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 6);
+    /* a seek gives what waits at once */
+    adts[2] = 0x50;
+    audio_live_read_pts = 100 * 90000;
+    for (i = 0; i < 3; i++)
+        audio_live_header_channels(8, &stream, adts, sizeof(adts));
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 6);
+    audio_live_seek();
+    assert(container_ffmpeg_audio_live_info(8, &channels, &description, &info) && channels == 2);
+    container_ffmpeg_audio_live_position(-1);
+    audio_live_read_pts = INVALID_PTS_VALUE;
     avcodec_parameters_free(&stream.codecpar);
 
     /* DTS:X as eServiceMP3 names it */
