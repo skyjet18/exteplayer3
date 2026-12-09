@@ -264,6 +264,20 @@ else
   fi
 fi
 
+# ---- tests/live_preroll.py ------------------------------------------------
+what="start buffer of a live http TS: real time from the first byte, a burst, off"
+if ! have tests/live_preroll.py; then
+  skip live_preroll "tests/live_preroll.py is not in this tree" "$what"
+else
+  selected live_preroll && player host
+  if [[ $host = yes ]]; then
+    step live_preroll 300 "$what" \
+      python3 tests/live_preroll.py --player "$OUT/exteplayer3-host" --ffmpeg "$FF"
+  else
+    skip live_preroll "the host player did not build" "$what"
+  fi
+fi
+
 # ---- tests/hls_switch.py: the four modes the README lists ----------------
 if ! have tests/hls_switch.py; then
   skip hls_switch "tests/hls_switch.py is not in this tree" "HLS audio switching"

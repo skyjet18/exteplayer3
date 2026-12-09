@@ -252,6 +252,15 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexte
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/pacing_test.c tools/debug.c \
     -Wl,--gc-sections -pthread -o "$tmp/pacing"
 timeout 20 "$tmp/pacing"
+# The start buffer of a live http TS: held until 2 s of media, a burst at
+# once, the time and size limits, read errors and a new clock; ASan for the
+# held packets.
+$cc -g -fsanitize=address,undefined -Wall -Werror -Wno-deprecated-declarations -Iinclude -Iexternal \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/live_preroll_test.c tools/debug.c \
+    -pthread "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libavutil/libavutil.a" \
+    -lm -ldl ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/live_preroll"
+ASAN_OPTIONS=detect_leaks=1 timeout 20 "$tmp/live_preroll"
+rm -f "$tmp/live_preroll"
 # The fallback frame rate of the video decoder, with a node of the test.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
