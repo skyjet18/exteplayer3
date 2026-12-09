@@ -502,10 +502,70 @@ static void reconnect_message_case(void)
     notification[0] = '\0';
 }
 
+/* a server that sends data before the range (fake_range_*) */
+static void fake_range_case(void)
+{
+    FakeRange_t f;
+    const int64_t s = AV_TIME_BASE;
+
+    fake_range_reset(&f);
+    /* an honest server: the seek lands near the target, nothing dropped */
+    fake_range_seek(&f, 38 * s, 1);
+    assert(!fake_range_packet(&f, 37 * s, 1, 1, 1));
+    assert(!fake_range_packet(&f, 37 * s + s / 25, 1, 1, 0));
+    /* a target near the start and an input that is not checked: no check */
+    fake_range_seek(&f, 5 * s, 1);
+    assert(!fake_range_packet(&f, s / 10, 1, 1, 1));
+    fake_range_seek(&f, 38 * s, 0);
+    assert(!fake_range_packet(&f, s / 10, 1, 1, 1));
+    /* a landing within the slack before the target: kept */
+    fake_range_seek(&f, 38 * s, 1);
+    assert(!fake_range_packet(&f, 29 * s, 1, 1, 1));
+
+    /* the start of the minute before, far before the target: read on to it */
+    fake_range_seek(&f, 109 * s, 1);
+    assert(fake_range_packet(&f, 60 * s, 1, 1, 1) == 1);
+    assert(fake_range_packet(&f, 100 * s, 1, 1, 1) == 1);
+    assert(fake_range_packet(&f, 109 * s, 1, 1, 0) == 1);
+    assert(!fake_range_packet(&f, 109 * s + s / 2, 1, 1, 1));
+    assert(!fake_range_packet(&f, 110 * s, 1, 0, 0));
+    /* the next seek is checked again: it lands */
+    fake_range_seek(&f, 200 * s, 1);
+    assert(!fake_range_packet(&f, 199 * s, 1, 1, 1));
+    /* a new seek ends the reading on of the one before */
+    fake_range_seek(&f, 109 * s, 1);
+    assert(fake_range_packet(&f, 60 * s, 1, 1, 1) == 1);
+    fake_range_seek(&f, 70 * s, 1);
+    assert(!fake_range_packet(&f, 69 * s, 1, 1, 1));
+
+    /* the start of the file after a seek to 38 s: from byte 0, read on */
+    fake_range_seek(&f, 38 * s, 1);
+    assert(fake_range_packet(&f, s / 10, 1, 1, 1) == 2);
+    assert(fake_range_packet(&f, s / 10, 1, 1, 1) == 1);
+    assert(fake_range_packet(&f, AV_NOPTS_VALUE, 1, 0, 0));
+    assert(fake_range_packet(&f, 20 * s, 1, 0, 0));
+    /* at the target: audio and a video frame that is not a key wait */
+    assert(fake_range_packet(&f, 38 * s, 1, 0, 0));
+    assert(fake_range_packet(&f, 38 * s, 1, 1, 0));
+    assert(!fake_range_packet(&f, 38 * s + s / 2, 1, 1, 1));
+    assert(!fake_range_packet(&f, 38 * s + s / 2, 1, 0, 0));
+    assert(!fake_range_packet(&f, AV_NOPTS_VALUE, 1, 0, 0));
+
+    /* audio only needs no keyframe */
+    fake_range_seek(&f, 50 * s, 1);
+    assert(fake_range_packet(&f, 30 * s, 0, 0, 0) == 1);
+    assert(fake_range_packet(&f, 45 * s, 0, 0, 0));
+    assert(!fake_range_packet(&f, 50 * s, 0, 0, 0));
+
+    fake_range_reset(&f);
+    assert(f.checkUs == AV_NOPTS_VALUE && f.skipUntilUs == AV_NOPTS_VALUE && !f.skipWaitKey);
+}
+
 int main(void)
 {
     CustomIOCtx_t io = {0};
     reconnect_message_case();
+    fake_range_case();
     latm_codec_case();
     header_channels_case();
     bitrate_bytes_case();

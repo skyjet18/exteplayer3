@@ -168,6 +168,20 @@
   Positions are packet-aligned; timestamp seeking is the fallback. Variable
   bitrate material can land away from the requested time. Track-switch flushes
   do not use approximate seeking. Unknown live duration is reported as zero.
+- Some http(s) servers answer a range with 206 and the `Content-Range` asked
+  for, but send data from before it: an Xtream catch-up server behind a
+  redirect sends from the start of the minute the range falls in (from byte
+  0 in the first minute), so a seek played up to a minute before the target.
+  The first packet after a seek of a progressive http(s) input (not HLS or
+  DASH) to 10 s or later is checked: more than 10 s before the target, what
+  lies before it is dropped, up to a video keyframe at or after it (`seek to
+  <n> us landed at <m> us: the server sent data before the range, reads on
+  to the target` with `-L FFMPEG_SILENT:0`). From the first 3 s of the input
+  the file is requested again from byte 0 first: the answer to the range
+  ends the length of the range after where it starts. Reading on takes the
+  time the network needs for the bytes in between. The answer of such a
+  server ends early by as much as it started early: up to a minute of the
+  end of the input is missing after such a seek.
 - Audio switching captures the presentation position before clearing decoder
   buffers or reconfiguring audio output. Internal switch seeks retain
   subsecond precision and reset discontinuity tracking after a successful VOD

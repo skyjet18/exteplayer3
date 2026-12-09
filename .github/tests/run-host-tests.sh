@@ -250,6 +250,20 @@ else
   fi
 fi
 
+# ---- tests/fake_range.py --------------------------------------------------
+what="seeks in an http TS whose server sends the start of a 15 s block for a range: from byte 0 / read on to the target"
+if ! have tests/fake_range.py; then
+  skip fake_range "tests/fake_range.py is not in this tree" "$what"
+else
+  selected fake_range && player host
+  if [[ $host = yes ]]; then
+    step fake_range 300 "$what" \
+      python3 tests/fake_range.py --player "$OUT/exteplayer3-host" --ffmpeg "$FF"
+  else
+    skip fake_range "the host player did not build" "$what"
+  fi
+fi
+
 # ---- tests/hls_switch.py: the four modes the README lists ----------------
 if ! have tests/hls_switch.py; then
   skip hls_switch "tests/hls_switch.py is not in this tree" "HLS audio switching"
