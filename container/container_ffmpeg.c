@@ -2404,12 +2404,100 @@ static int             audio_live_change_gen = 0; /* of them, those of more than
 static unsigned int    audio_live_atmos_pos = 0;
 static unsigned int    audio_live_atmos_neg = 0;
 
+/* The values above are those of the packets READ; the demuxer reads a local
+ * file up to 30 s ahead of the playback. A change waits here with the PTS of
+ * the packet that brought it until the playback position passes that PTS;
+ * a_c and a_l give the values of audio_live_played. */
+typedef struct
+{
+    int64_t           pts;      /* INVALID_PTS_VALUE: given at once */
+    int32_t           track_id;
+    int               channels;
+    int               rate;
+    int               atmos;
+    AudioStreamInfo_t stream;
+} AudioLiveState_t;
+
+#define AUDIO_LIVE_PENDING   32
+/* a change further ahead of the position (a PTS jump) is given at once */
+#define AUDIO_LIVE_AHEAD_MAX (INT64_C(120) * 90000)
+
+static AudioLiveState_t audio_live_pending[AUDIO_LIVE_PENDING];
+static unsigned int     audio_live_pending_head  = 0;
+static unsigned int     audio_live_pending_count = 0;
+static AudioLiveState_t audio_live_played = { INVALID_PTS_VALUE, -1, 0, 0, -1, { 0 } };
+static int64_t          audio_live_play_pos = -1;  /* 90 kHz, -1 unknown: the changes at once */
+static int64_t          audio_live_read_pts = INVALID_PTS_VALUE; /* demuxer thread: the packet now */
+
+/* under audio_live_mutex: the oldest change waiting becomes the one given */
+static void audio_live_apply_one(void)
+{
+    audio_live_played = audio_live_pending[audio_live_pending_head];
+    audio_live_pending_head = (audio_live_pending_head + 1) % AUDIO_LIVE_PENDING;
+    --audio_live_pending_count;
+    ++audio_live_gen;
+    ++audio_live_change_gen;
+}
+
+/* under audio_live_mutex: the changes the playback has reached */
+static void audio_live_apply(void)
+{
+    while (audio_live_pending_count)
+    {
+        const AudioLiveState_t *s = &audio_live_pending[audio_live_pending_head];
+
+        if (audio_live_play_pos >= 0 && s->pts != (int64_t)INVALID_PTS_VALUE)
+        {
+            int64_t ahead = pts_clock_difference(s->pts, audio_live_play_pos);
+
+            if (ahead > 0 && ahead <= AUDIO_LIVE_AHEAD_MAX)
+                break;
+        }
+        audio_live_apply_one();
+    }
+}
+
+/* under audio_live_mutex: the values read now wait for the PTS pts */
+static void audio_live_queue(int64_t pts)
+{
+    AudioLiveState_t *s;
+
+    if (audio_live_pending_count == AUDIO_LIVE_PENDING)
+        audio_live_apply_one();
+    s = &audio_live_pending[(audio_live_pending_head + audio_live_pending_count) % AUDIO_LIVE_PENDING];
+    s->pts      = pts;
+    s->track_id = audio_live_track_id;
+    s->channels = audio_live_channels;
+    s->rate     = audio_live_rate;
+    s->atmos    = audio_live_atmos;
+    s->stream   = audio_live_stream;
+    ++audio_live_pending_count;
+}
+
+/* The command thread: the playback position (90 kHz), -1 if unknown. */
+void container_ffmpeg_audio_live_position(int64_t pos)
+{
+    pthread_mutex_lock(&audio_live_mutex);
+    audio_live_play_pos = pos;
+    pthread_mutex_unlock(&audio_live_mutex);
+}
+
+/* The demuxer thread after a seek: what waits was read for the old position */
+static void audio_live_seek(void)
+{
+    pthread_mutex_lock(&audio_live_mutex);
+    while (audio_live_pending_count)
+        audio_live_apply_one();
+    pthread_mutex_unlock(&audio_live_mutex);
+}
+
 /* Changes when a value of container_ffmpeg_audio_live_info() has changed. */
 int container_ffmpeg_audio_info_gen(void)
 {
     int gen;
 
     pthread_mutex_lock(&audio_live_mutex);
+    audio_live_apply();
     gen = audio_live_gen;
     pthread_mutex_unlock(&audio_live_mutex);
     return gen;
@@ -2423,17 +2511,24 @@ int container_ffmpeg_audio_info_change_gen(void)
     int gen;
 
     pthread_mutex_lock(&audio_live_mutex);
+    audio_live_apply();
     gen = audio_live_change_gen;
     pthread_mutex_unlock(&audio_live_mutex);
     return gen;
 }
 
-/* under audio_live_mutex: one more change, of more than the bit rate or not */
+/* under audio_live_mutex: one more change, of more than the bit rate or not.
+ * The bit rate (the running mean of the parser) is given as read. */
 static void audio_live_changed(int not_only_bit_rate)
 {
-    ++audio_live_gen;
     if (not_only_bit_rate)
-        ++audio_live_change_gen;
+    {
+        audio_live_queue(audio_live_read_pts);
+        return;
+    }
+    if (audio_live_played.track_id == audio_live_track_id)
+        audio_live_played.stream.bit_rate = audio_live_stream.bit_rate;
+    ++audio_live_gen;
 }
 
 /* 1 if a and b differ in more than the bit rate */
@@ -2455,14 +2550,15 @@ int container_ffmpeg_audio_live_info(int32_t track_id, int *channels, const char
     int ret = 0;
 
     pthread_mutex_lock(&audio_live_mutex);
-    if (track_id >= 0 && track_id == audio_live_track_id)
+    audio_live_apply();
+    if (track_id >= 0 && track_id == audio_live_played.track_id)
     {
-        *channels    = audio_live_channels;
-        *info        = audio_live_stream;
-        *description = audio_live_atmos == 1 ? AUDIO_DESC_EAC3_ATMOS :
-                       (audio_live_atmos == 0 ? AUDIO_DESC_EAC3 : NULL);
+        *channels    = audio_live_played.channels;
+        *info        = audio_live_played.stream;
+        *description = audio_live_played.atmos == 1 ? AUDIO_DESC_EAC3_ATMOS :
+                       (audio_live_played.atmos == 0 ? AUDIO_DESC_EAC3 : NULL);
         if (info->sample_rate <= 0)
-            info->sample_rate = audio_live_rate;
+            info->sample_rate = audio_live_played.rate;
         ret = 1;
     }
     pthread_mutex_unlock(&audio_live_mutex);
@@ -2726,7 +2822,9 @@ static void audio_live_packet(int32_t track_id, AVStream *stream, const uint8_t 
         audio_live_atmos_pos = 0;
         audio_live_atmos_neg = 0;
         audio_live_stream    = info;
-        audio_live_changed(1);
+        /* another track: what waits was the old one; the new one at once */
+        audio_live_pending_count = 0;
+        audio_live_queue(INVALID_PTS_VALUE);
     }
     else if (memcmp(&info, &audio_live_stream, sizeof(info)))
     {
@@ -4440,6 +4538,8 @@ static void FFMPEGThread(Context_t *context)
             bitrate_played_reset();
             /* what the start buffer holds is of the old position */
             live_preroll_drop(&livePreroll);
+            /* a_c: the changes read for the old position at once */
+            audio_live_seek();
             /* The read again of a live TS (-v) goes on with its clock: the
              * stream goes on, what is read twice is skipped by its DTS. A
              * reset there put the DTS behind the last one written. */
@@ -5239,6 +5339,8 @@ static void FFMPEGThread(Context_t *context)
 
                 if (packet.data && packet.size > 0)
                 {
+                    /* a change these bring is given when the playback reaches pts */
+                    audio_live_read_pts = pts;
                     audio_live_packet(audioTrack->Id, audioTrack->stream, packet.data, (size_t)packet.size);
                     /* a decoded or transcoded track takes its channels from the frames */
                     if (audioTrack->inject_as_pcm != 1 && audioTrack->inject_raw_pcm != 1 && !audioTrack->transcode)

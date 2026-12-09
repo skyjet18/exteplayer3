@@ -66,6 +66,7 @@ extern int32_t ffmpeg_drm_key_audio_switch(void);
 extern int32_t ffmpeg_drm_key_stop(void);
 extern int  container_ffmpeg_audio_info_gen(void);
 extern int  container_ffmpeg_audio_info_change_gen(void);
+extern void container_ffmpeg_audio_live_position(int64_t pos);
 extern int  container_ffmpeg_subtitle_info_gen(void);
 extern void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio);
 extern void container_ffmpeg_get_played_bytes(int64_t pos, int64_t *video, int64_t *audio);
@@ -1380,6 +1381,18 @@ static void SetNice(int prio)
 #endif
 }
 
+/* The values of the audio track change when the playback reaches the
+ * packets that brought them, not when they are read (up to 30 s ahead). */
+static void AudioLivePosition(void)
+{
+    int64_t pos = -1;
+
+    if (!g_player || !g_player->playback || !g_player->playback->isPlaying ||
+        g_player->playback->Command(g_player, PLAYBACK_PTS, &pos) != 0 || pos < 0)
+        pos = -1;
+    container_ffmpeg_audio_live_position(pos);
+}
+
 /* The audio manager has the values of the codec parameters, read when the
  * tracks were listed. The track that plays can be more exact: channel count
  * of the decoded frames or of the passthrough frame headers, Atmos found in
@@ -1391,6 +1404,7 @@ static void AudioLiveInfo(TrackDescription_t *track)
     AudioStreamInfo_t info;
     const char *description = NULL;
 
+    AudioLivePosition();
     if (container_ffmpeg_audio_live_info(track->Id, &channels, &description, &info))
     {
         if (channels > 0)
@@ -1605,7 +1619,10 @@ static int HandleTracks(Manager_t *ptrManager, const PlaybackCmd_t playbackSwitc
             if ('a' == argvBuff[0])
             {
                 static int audioInfoGenSeen = 0;
-                int audioInfoGen = container_ffmpeg_audio_info_gen();
+                int audioInfoGen;
+
+                AudioLivePosition();
+                audioInfoGen = container_ffmpeg_audio_info_gen();
 
                 if (ptrManager->tracks_cache && audioInfoGenSeen != audioInfoGen)
                 {
@@ -2757,7 +2774,10 @@ int main(int argc, char* argv[])
                  * layout): a_c again, without a request. Not for the bit
                  * rate alone, which moves with every packet. */
                 {
-                    int audioInfoGen = container_ffmpeg_audio_info_change_gen();
+                    int audioInfoGen;
+
+                    AudioLivePosition();
+                    audioInfoGen = container_ffmpeg_audio_info_change_gen();
 
                     if (audioInfoGen != audioInfoSentGen)
                     {
