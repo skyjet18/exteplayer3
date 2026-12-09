@@ -384,12 +384,25 @@ static int PlaybackPlay(Context_t  *context)
     return ret;
 }
 
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
 static int32_t PlaybackContinue(Context_t  *context);
-static int32_t PlaybackSeek(Context_t  *context, int64_t *pos, uint8_t absolute);
+static int32_t PlaybackSeekCmd(Context_t  *context, int64_t *pos, ContainerCmd_t containerCmd);
 
 /* the stream PTS to play on from after the trick play */
 static int64_t trickResumePts = INVALID_PTS_VALUE;
+
+/* linuxdvb: the hardware A/V sync (DASH) is off while it winds, no audio
+ * is written then; the output reads isForwarding/BackWard.
+ * The Dreambox audio service keeps its sync. */
+static void PlaybackTrickSync(Context_t *context)
+{
+#ifndef HAVE_DREAMNEXTGEN
+    if (context->playback->AVSync)
+        context->output->Command(context, OUTPUT_AVSYNC, NULL);
+#else
+    (void)context;
+#endif
+}
 
 static void PlaybackTrickEnd(Context_t *context)
 {
@@ -402,6 +415,26 @@ static void PlaybackTrickEnd(Context_t *context)
     context->playback->isForwarding = 0;
     context->playback->BackWard     = 0;
     context->playback->Speed        = 1;
+    PlaybackTrickSync(context);
+}
+
+/* A seek while it winds, or while the picture stands after a trick play
+ * that failed (enigma2 then winds with jumps, gf after gf, and sends no c
+ * in between): the trick play ends as with c, at the picture on screen,
+ * which a relative seek goes from; then the seek is done as any other. */
+static void PlaybackTrickEndForSeek(Context_t *context)
+{
+    if (!context->playback->isPlaying || context->playback->isPaused ||
+        !(context->playback->isForwarding || context->playback->BackWard))
+    {
+        return;
+    }
+    playback_printf(10, "seek while winding: the trick play ends\n");
+    PlaybackTrickEnd(context);
+    /* (no video gap to mark as after a pause: keyframes came all along) */
+    context->output->Command(context, OUTPUT_CONTINUE, NULL);
+    context->playback->SlowMotion = 0;
+    PlaybackChanged();
 }
 
 /* Wind forwards (speed > 1) or backwards (speed < 0) on keyframes. */
@@ -432,9 +465,12 @@ static int32_t PlaybackTrick(Context_t *context, int32_t speed)
         context->playback->isPaused = 0;
     }
     trickResumePts = INVALID_PTS_VALUE;
+    int wasWinding = context->playback->isForwarding || context->playback->BackWard;
     context->playback->isForwarding = speed > 0;
     context->playback->BackWard     = speed < 0;
     context->playback->Speed        = speed;
+    if (!wasWinding)
+        PlaybackTrickSync(context);
     PlaybackChanged();
 
     playback_printf(10, "exiting with value %d\n", ret);
@@ -450,7 +486,7 @@ static int PlaybackPause(Context_t  *context)
 
     if (context->playback->isPlaying && !context->playback->isPaused) 
     {
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
         /* the picture of the trick play stays, continue goes on from it */
         if (context->playback->isForwarding || context->playback->BackWard)
         {
@@ -492,7 +528,7 @@ static int32_t PlaybackContinue(Context_t  *context)
 
         set_pause_timeout(0);
 
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
         if (context->playback->isForwarding || context->playback->BackWard)
         {
             PlaybackTrickEnd(context);
@@ -512,13 +548,14 @@ static int32_t PlaybackContinue(Context_t  *context)
         context->playback->Speed        = 1;
         PlaybackChanged();
 
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
         /* play on from the last picture of the trick play */
         if (trickResumePts != INVALID_PTS_VALUE)
         {
-            int64_t sec = trickResumePts / 90000;
+            /* to the ms of the picture, not to the whole second before it */
+            int64_t ms = trickResumePts / 90;
             trickResumePts = INVALID_PTS_VALUE;
-            PlaybackSeek(context, &sec, 1);
+            PlaybackSeekCmd(context, &ms, CONTAINER_SEEK_ABS_MS);
         }
 #endif
     }
@@ -624,6 +661,9 @@ static int32_t PlaybackSeekCmd(Context_t  *context, int64_t *pos, ContainerCmd_t
 
     playback_printf(10, "pos: %"PRIu64"\n", *pos);
 
+#ifdef HAVE_KEYFRAME_TRICK
+    PlaybackTrickEndForSeek(context);
+#endif
     if (context->playback->isPlaying && !context->playback->isForwarding && !context->playback->BackWard && !context->playback->SlowMotion && !context->playback->isPaused) 
     {
         uint8_t wasSeeking = context->playback->isSeeking;
@@ -640,6 +680,10 @@ static int32_t PlaybackSeekCmd(Context_t  *context, int64_t *pos, ContainerCmd_t
         ret = context->container->selectedContainer->Command(context, containerCmd, pos);
         if (ret == 0)
         {
+#ifdef HAVE_KEYFRAME_TRICK
+            /* the position was the picture of the trick play until now */
+            trickResumePts = INVALID_PTS_VALUE;
+#endif
             ret = context->output->Command(context, OUTPUT_CLEAR, NULL);
             if (ret < 0)
                 playback_err("failed to clear output for seek\n");
@@ -673,7 +717,7 @@ static int32_t PlaybackPts(Context_t  *context, int64_t *pts)
     if (context->playback->isPlaying)
     {
         ret = context->output->Command(context, OUTPUT_PTS, pts);
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
         /* the position in the stream, not the scaled PTS of the trick play */
         if (ret == 0 && (context->playback->isForwarding || context->playback->BackWard))
         {
@@ -991,7 +1035,7 @@ static int32_t Command(void* _context, PlaybackCmd_t command, void *argument)
             ret = PlaybackInfo(context, (char**)argument);
             break;
         }
-#ifdef HAVE_DREAMNEXTGEN
+#ifdef HAVE_KEYFRAME_TRICK
         case PLAYBACK_FASTFORWARD:
         {
             ret = PlaybackTrick(context, *(int32_t *)argument);

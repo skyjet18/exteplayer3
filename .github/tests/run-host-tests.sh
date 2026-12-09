@@ -177,6 +177,21 @@ else
   fi
 fi
 
+# ---- tests/trick_play.py --------------------------------------------------
+what="trick play of the player: f8/b8 on keyframes only without audio, continue, trick end, refused in live TS mode"
+if ! have tests/trick_play.py; then
+  skip trick_play "tests/trick_play.py is not in this tree" "$what"
+else
+  selected trick_play && player timing
+  if [ $timing = yes ]; then
+    step trick_play 600 "$what" \
+      python3 tests/trick_play.py --player "$OUT/exteplayer3-timing" --ffmpeg "$FF" \
+      --video-output "$VPES" --audio-output "$APES"
+  else
+    skip trick_play "the timing player did not build" "$what"
+  fi
+fi
+
 # ---- tests/cover.py -------------------------------------------------------
 what="--cover: embedded cover of MP3, FLAC, M4A, Ogg, Matroska written as it is, playback unchanged"
 if ! have tests/cover.py; then

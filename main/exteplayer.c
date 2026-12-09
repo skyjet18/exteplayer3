@@ -2305,6 +2305,59 @@ static int WaitOpenEnd(PlaybackInitParams_t *params, int ms)
     return 1;
 }
 
+/* inform client that we can handle additional commands */
+/* start: the option --start <seconds> is known */
+/* xcode: the audio transcoding this build can do, 1: to AC3 (-Z, -X), 2: to AAC-LC (-Y), 4: to E-AC-3 (-E) */
+/* trick: winds on keyframes with f<speed> and b<speed>; sent again with 0 when the input cannot be wound */
+/* achannel: the stdin command am<n> (left/stereo/right of dual mono) is known */
+/* hlsseg: HLS segments played directly, 1: any name (.js, .png, none), 2: an image in front of the TS data */
+/* drmkey: 1 --key <kid>:<key>, 2 --key-request (DRM_KEY_REQ, stdin dk <kid>:<key>) */
+/* mpdopt: the OE-A options after .mpd in the url (&0= &1= &5= &6= &7= &8=) are taken off */
+/* cover: the option --cover <path> is known (embedded cover to path, "cover" message) */
+/* c_l: the chapters (c_l at the open, stdin command cl) */
+/* seekms: gf/gc take seconds with a fraction (gf123.456), ga<seconds> lands at or after */
+/* br: the stdin command BR (byte counters of the selected video and audio track) */
+/* stall: the message "stall" when the position stands while it plays */
+/* log: the option --log <file> (and EP3_LOG) is known */
+static void SendExtended(int trick)
+{
+#ifndef HAVE_KEYFRAME_TRICK
+    (void)trick;
+#endif
+    E2iSendMsg("{\"EPLAYER3_EXTENDED\":{\"version\":%d"
+               ",\"start\":1"
+               ",\"xcode\":%d"
+#ifdef HAVE_KEYFRAME_TRICK
+               ",\"trick\":%d"
+#endif
+               ",\"achannel\":1"
+               ",\"forcedonly\":1"
+               ",\"hlsseg\":%d"
+               ",\"drmkey\":%d"
+               ",\"mpdopt\":1"
+               ",\"cover\":1"
+               ",\"c_l\":1"
+               ",\"seekms\":1"
+               ",\"br\":1"
+               ",\"stall\":1"
+               ",\"log\":1"
+               "}}\n", EXTEPLAYER3_VERSION,
+               audio_transcode_caps(),
+#ifdef HAVE_KEYFRAME_TRICK
+               trick,
+#endif
+               hls_segment_caps(), ffmpeg_drm_key_caps());
+}
+
+#ifdef HAVE_KEYFRAME_TRICK
+/* the server of the input does not send the ranges asked for: the front end
+ * (ServiceApp) winds with jumps from the next key press on */
+static void TrickLost(void)
+{
+    SendExtended(0);
+}
+#endif
+
 int main(int argc, char* argv[])
 {
     pthread_t termThread;
@@ -2328,40 +2381,10 @@ int main(int argc, char* argv[])
     log_ring_install_crash_handler();
     atexit(LogRingAtExit);
 
-    /* inform client that we can handle additional commands */
-    /* start: the option --start <seconds> is known */
-    /* xcode: the audio transcoding this build can do, 1: to AC3 (-Z, -X), 2: to AAC-LC (-Y), 4: to E-AC-3 (-E) */
-    /* achannel: the stdin command am<n> (left/stereo/right of dual mono) is known */
-    /* hlsseg: HLS segments played directly, 1: any name (.js, .png, none), 2: an image in front of the TS data */
-    /* drmkey: 1 --key <kid>:<key>, 2 --key-request (DRM_KEY_REQ, stdin dk <kid>:<key>) */
-    /* mpdopt: the OE-A options after .mpd in the url (&0= &1= &5= &6= &7= &8=) are taken off */
-    /* cover: the option --cover <path> is known (embedded cover to path, "cover" message) */
-    /* c_l: the chapters (c_l at the open, stdin command cl) */
-    /* seekms: gf/gc take seconds with a fraction (gf123.456), ga<seconds> lands at or after */
-    /* br: the stdin command BR (byte counters of the selected video and audio track) */
-    /* stall: the message "stall" when the position stands while it plays */
-    /* log: the option --log <file> (and EP3_LOG) is known */
-    E2iSendMsg("{\"EPLAYER3_EXTENDED\":{\"version\":%d"
-               ",\"start\":1"
-               ",\"xcode\":%d"
-#ifdef HAVE_DREAMNEXTGEN
-               /* winds on keyframes with f<speed> and b<speed> */
-               ",\"trick\":1"
+    SendExtended(1);
+#ifdef HAVE_KEYFRAME_TRICK
+    ffmpeg_trick_lost_cb = TrickLost;
 #endif
-               ",\"achannel\":1"
-               ",\"forcedonly\":1"
-               ",\"hlsseg\":%d"
-               ",\"drmkey\":%d"
-               ",\"mpdopt\":1"
-               ",\"cover\":1"
-               ",\"c_l\":1"
-               ",\"seekms\":1"
-               ",\"br\":1"
-               ",\"stall\":1"
-               ",\"log\":1"
-               "}}\n", EXTEPLAYER3_VERSION,
-               audio_transcode_caps(),
-               hls_segment_caps(), ffmpeg_drm_key_caps());
 
     PlayFiles_t playbackFiles;
     memset(&playbackFiles, 0x00, sizeof(playbackFiles));
