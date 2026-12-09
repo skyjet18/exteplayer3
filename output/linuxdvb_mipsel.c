@@ -573,6 +573,10 @@ static int LinuxDvbApplyAVSync(Context_t *context)
 #ifdef HAVE_DREAMNEXTGEN
     /* The Dreambox kernel audio backend also needs sync for non-DASH streams. */
     enabled = 1;
+#else
+    /* the trick play writes keyframes only, no audio the video could wait for */
+    if (context && context->playback && (context->playback->isForwarding || context->playback->BackWard))
+        enabled = 0;
 #endif
     if (ioctl(audiofd, AUDIO_SET_AV_SYNC, enabled) == -1)
     {

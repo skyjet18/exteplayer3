@@ -1019,6 +1019,58 @@ names the forms), `-5`/`-6`/`-7` and `-f` hand them to FFmpeg unchanged. KIDs in
 
 ---
 
+## Trick play (fast forward and rewind)
+
+Every build but the sh4 one winds by itself; the hardware winding of the
+receivers (Vu+ and the other linuxdvb boxes) is not used. `f<speed>` winds
+forwards, `b<speed>` backwards, `c` plays on; `EPLAYER3_EXTENDED` reports
+`"trick":1`, and ServiceApp then offers winding for inputs with a length.
+
+- The decoders are cleared, then the player seeks from keyframe to keyframe:
+  each step goes `speed` x 0.3 s further (doubled while it lands on the same
+  keyframe again; forwards, keyframes before half the step are read over
+  when a seek lands short; MPEG-TS and PS go by the bytes of the step at
+  the mean rate once a time seek failed or found no keyframe in the
+  direction, as their binary search backwards can land after the target;
+  over http from the first step, a binary search there is a request for
+  each probe).
+  Only the keyframe is written, with its
+  PTS scaled by the speed from the start, so the decoder shows it at its
+  normal pace without any trick mode of its own; audio and subtitles are not
+  written. It starts at the picture on screen: what the play thread had read
+  ahead of it is dropped.
+- A change of the speed goes on from the keyframe on screen (the ones written
+  for the old speed are cleared). The first keyframe after the start or a
+  change is shown 0.3 s after it, however far it is (a 5 s GOP at speed 2
+  would stand 2.5 s, speed changes in quick succession not move at all).
+- Over progressive http(s) the first packet after each step is checked: a
+  server that sends data from before the range asked for (an Xtream catch-up
+  server sends from the start of the minute) lands forwards before the
+  keyframe the step went from, or more than 10 s (backwards: and a step)
+  before the target. Then no step can work: the picture stays,
+  `{"PLAYBACK_TRICK_FAILED":{"dir":1}}` comes and `EPLAYER3_EXTENDED` again
+  with `"trick":0` (ServiceApp winds with jumps from the next key press on),
+  `c` plays on, `f`/`b` are refused for the input.
+- On linuxdvb the hardware A/V sync (DASH) is off while it winds.
+- The position (`j`) is the stream position of the keyframe on screen, not
+  the decoder clock (on a Vu+ it runs on after the last picture). With no
+  keyframe beyond the last one (the end of the input, the start) the last
+  picture and the position stay and `{"PLAYBACK_TRICK_END":{"dir":1}}`
+  (`-1` backwards) comes.
+- `c` (or a pause) ends it: the playback seeks to the picture on screen (to
+  the ms) and plays on with audio; the play thread reads nothing until that
+  seek comes (at most 2 s), so the decoder does not fill up before it. A
+  command that waits for the container lock gets it before the next packet.
+- A seek (`gf`, `ga`, `kc`) while it winds or while the picture stands after
+  `PLAYBACK_TRICK_FAILED` ends the trick play as `c` does and is done from
+  the picture on screen (enigma2 winding with jumps sends seek after seek
+  and no `c` in between). The player does not play on by itself after
+  `PLAYBACK_TRICK_FAILED`: the front end still shows the speed.
+- Not for inputs without a length (live streams, `-v`), nor for MPEG-4 Part 2
+  and FLV video, whose converters write frames of their own.
+
+---
+
 ## DreamNextGen build (Dreambox One/Two)
 
 The Amlogic Dreambox One and Two backend of the
@@ -1032,8 +1084,8 @@ source preprocesses to the same code as before.
 | `output/dream_video.c` | Video through the private `VIDEO_SET_FRAME` API of `/dev/dvb/adapter0/video0`: MPEG-1/2, H.264, HEVC, MPEG-4 Part 2, DivX 3, VP9, AVS and AVS2 frames, paused output, position of the picture on screen. |
 | `output/linuxdvb_mipsel.c` | Audio through `/dev/dvb/adapter0/dreamaudio0` with kernel A/V sync for every stream. |
 | Writers | H.264 without PES header; AVS and AVS2 in plain PES with the sequence header ahead of I pictures. |
-| `main/exteplayer.c` | WMA, Vorbis, Opus and AMR always software decoded; `EPLAYER3_EXTENDED` reports `"trick":1`. |
-| Container/playback | `f<speed>`/`b<speed>` wind forwards and backwards on keyframes, `{"PLAYBACK_TRICK_END":{"dir":1}}` (`-1` backwards) when there is no keyframe beyond the last one; audio after a seek starts with the first video keyframe. |
+| `main/exteplayer.c` | WMA, Vorbis, Opus and AMR always software decoded. |
+| Container/playback | Audio after a seek starts with the first video keyframe; the [trick play](#trick-play-fast-forward-and-rewind) keeps the kernel A/V sync. |
 
 `exteplayer3_git.bb` builds it for `MACHINE` `dreamone` and `dreamtwo` (the
 define and `output/dream_video.c`), and so do the `aarch64` packages of the
