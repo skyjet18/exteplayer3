@@ -475,6 +475,10 @@ static void releaseSeekMutex()
 }
 
 #include "output_pacing.c"
+#include "live_preroll.c"
+
+/* used by the read thread only */
+static LivePreroll_t livePreroll;
 
 typedef int32_t (* Write_FN) (void  *, void *);
 
@@ -4318,6 +4322,12 @@ static void FFMPEGThread(Context_t *context)
     int startAudio = 0;
     int8_t isWaitingForFinish = 0;
     ReadAtEndSet(0);
+    /* a live http TS: the first seconds go to the decoder at once */
+    if (avContextTab[0] && !avContextTab[1] &&
+        live_preroll_wanted(avContextTab[0], context->playback->isTSLiveMode, use_custom_io[0]))
+        live_preroll_start(&livePreroll, avContextTab[0], av_gettime_relative() / 1000);
+    else
+        live_preroll_drop(&livePreroll);
     while ( context && context->playback && context->playback->isPlaying )
     {
         /* When user press PAUSE we call pause on AUDIO and VIDEO decoders,
@@ -4428,6 +4438,8 @@ static void FFMPEGThread(Context_t *context)
         {
             /* "BR": what was read for the old position is not played */
             bitrate_played_reset();
+            /* what the start buffer holds is of the old position */
+            live_preroll_drop(&livePreroll);
             /* The read again of a live TS (-v) goes on with its clock: the
              * stream goes on, what is read twice is skipped by its DTS. A
              * reset there put the DTS behind the last one written. */
@@ -4747,7 +4759,17 @@ static void FFMPEGThread(Context_t *context)
         {
             readStallStartMs = read_stall_now_ms();
             readStallActiveMs = readStallLimitMs[cAVIdx];
-            ffmpegStatus = av_read_frame(avContextTab[cAVIdx], &packet);
+            ffmpegStatus = cAVIdx == 0 && livePreroll.state != LIVE_PREROLL_OFF ?
+                live_preroll_read(&livePreroll, avContextTab[0], &packet,
+                                  av_gettime_relative() / 1000, av_read_frame) :
+                av_read_frame(avContextTab[cAVIdx], &packet);
+            if (ffmpegStatus == LIVE_PREROLL_PENDING)
+            {
+                /* held for the start buffer: the next one */
+                readStallActiveMs = 0;
+                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                continue;
+            }
             if (ffmpegStatus < 0 && readStallActiveMs &&
                 read_stall_now_ms() - readStallStartMs > readStallActiveMs)
             {
@@ -5959,6 +5981,7 @@ static void FFMPEGThread(Context_t *context)
     }
     hevc_hdr_detector_reset(&hevcHdrDetector);
     hevcHdrStream = NULL;
+    live_preroll_drop(&livePreroll);
     video_live_reset();
 #ifdef HAVE_CLOSED_CAPTIONS
     /* update_tracks() of main() reads ccEmbedded (cc_add_track) under the

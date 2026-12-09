@@ -1873,6 +1873,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_LOG` | file for every log line, as `--log`, see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_STALL_MS` | position standing this long while it plays is a stall (default `2000`, `0` = off), see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_OUTPUT_PACING_MS` | software playback clock, see [HiSilicon receivers](#-hisilicon-receivers) |
+| `EP3_LIVE_PREROLL_MS` | start buffer of a live http(s) MPEG-TS (no duration, not seekable, or `-v`): the first packets are held until they span this much media (default `2000`, at most 5 s of waiting, `0` = off) and then go to the decoder at once, as the burst most servers send at the start; without it the decoder runs dry in the first seconds of a server that sends in real time from the first byte, and the picture jumps back |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_NO_CLEAR` | HiSilicon only, `1`: no decoder buffer clears at the open and the video start |
 | `EP3_HISI_H265_TS` | HiSilicon only, `1`: H.265 Annex B without the zero byte after the PES header, with the DTS, see [HiSilicon receivers](#-hisilicon-receivers) |
