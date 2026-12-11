@@ -220,8 +220,12 @@ static int PlaybackOpen(Context_t  *context, PlayFiles_t *pFiles)
     }
 
     char * extension = NULL;
+    /* the uri of an earlier open that failed: only a stop frees it */
+    char *old_uri = context->playback->uri;
 
     context->playback->uri = strdup(uri);
+    if (old_uri != uri)
+        free(old_uri);
     if (!context->playback->uri)
     {
         playback_err("cannot allocate the uri\n");
@@ -1087,7 +1091,7 @@ PlaybackHandler_t PlaybackHandler = {
     0,          //isSubtitle
     0,          //abortRequested
     &Command,   //Command
-    "",         //uri
+    NULL,       //uri: an open frees the one before
     0,          //size
     0,          //noprobe
     0,          //isLoopMode
