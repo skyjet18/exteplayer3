@@ -36,6 +36,17 @@
 
 enum { LIVE_PREROLL_OFF = 0, LIVE_PREROLL_FILL, LIVE_PREROLL_DRAIN };
 
+/* the url starts with the scheme http or https and "://" */
+static int url_is_http(const char *url)
+{
+    if (!url || strncmp(url, "http", 4))
+        return 0;
+    url += 4;
+    if (*url == 's')
+        url++;
+    return !strncmp(url, "://", 3);
+}
+
 typedef int (*LivePrerollReadFn)(AVFormatContext *, AVPacket *);
 
 typedef struct
@@ -69,7 +80,7 @@ static int32_t live_preroll_length_ms(void)
 static int live_preroll_wanted(const AVFormatContext *av, int tsLiveMode, int customIo)
 {
     if (!av || customIo || !av->iformat || strcmp(av->iformat->name, "mpegts") ||
-        !av->url || (strncmp(av->url, "http://", 7) && strncmp(av->url, "https://", 8)))
+        !url_is_http(av->url))
         return 0;
     return tsLiveMode || av->duration == AV_NOPTS_VALUE || av->duration <= 0 ||
            !av->pb || !(av->pb->seekable & AVIO_SEEKABLE_NORMAL);
