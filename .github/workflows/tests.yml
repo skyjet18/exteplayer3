@@ -53,11 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # the FFmpeg of the prebuilt ipks in ipk/
-          # - ffmpeg: '6.1'
-          #   branch: release/6.1-patched
-          #   configure: --enable-libxml2 --enable-zlib
-          #   libs: -lxml2 -lz
           # with OpenSSL, so the HTTPS tests run as well
           - ffmpeg: '9'
             branch: release/9.0-patched
