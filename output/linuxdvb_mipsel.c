@@ -2656,6 +2656,53 @@ static void LinuxDvbVideoInfoPoll(Context_t *context, unsigned long long pts)
     }
 }
 
+/* Where the play thread spends its time, for the status line of the log: the
+ * device of a running write (0 none, LINUXDVB_DIAG_VIDEO/_AUDIO) and since
+ * when, and the ms spent writing per device in all (they wrap). 32 bit
+ * values, written by the play thread only. */
+static volatile int32_t diagWriteDev;
+static volatile uint32_t diagWriteStartMs;
+static volatile uint32_t diagWriteTotalMs[3];
+
+static uint32_t DiagNowMs(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint32_t)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+static void DiagWriteBegin(int dev)
+{
+    diagWriteStartMs = DiagNowMs();
+    __atomic_store_n(&diagWriteDev, dev, __ATOMIC_RELEASE);
+}
+
+static void DiagWriteEnd(void)
+{
+    int dev = __atomic_load_n(&diagWriteDev, __ATOMIC_ACQUIRE);
+
+    if (dev > 0 && dev < 3)
+        diagWriteTotalMs[dev] += DiagNowMs() - diagWriteStartMs;
+    __atomic_store_n(&diagWriteDev, 0, __ATOMIC_RELEASE);
+}
+
+void LinuxDvbDiag(LinuxDvbDiag_t *diag)
+{
+    unsigned long long int pts;
+
+    diag->videoPts = diag->audioPts = -1;
+    /* the raw decoder clocks, without the bounds of LinuxDvbPts() */
+    if (videofd >= 0 && !ioctl(videofd, VIDEO_GET_PTS, (void*)&pts))
+        diag->videoPts = (int64_t)pts;
+    if (audiofd >= 0 && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&pts))
+        diag->audioPts = (int64_t)pts;
+    diag->writeDev = __atomic_load_n(&diagWriteDev, __ATOMIC_ACQUIRE);
+    diag->writeMs = diag->writeDev ? (int64_t)(uint32_t)(DiagNowMs() - diagWriteStartMs) : 0;
+    diag->writeTotalMs[0] = diagWriteTotalMs[LINUXDVB_DIAG_VIDEO];
+    diag->writeTotalMs[1] = diagWriteTotalMs[LINUXDVB_DIAG_AUDIO];
+}
+
 static int Write(void  *_context, void *_out)
 {
     Context_t          *context  = (Context_t  *) _context;
@@ -2757,7 +2804,9 @@ static int Write(void  *_context, void *_out)
 
             if (writer->writeData)
             {
+                DiagWriteBegin(LINUXDVB_DIAG_VIDEO);
                 res = writer->writeData(&call);
+                DiagWriteEnd();
             }
 
             if (res < 0)
@@ -2818,7 +2867,9 @@ static int Write(void  *_context, void *_out)
 
             if (writer->writeData)
             {
+                DiagWriteBegin(LINUXDVB_DIAG_AUDIO);
                 res = writer->writeData(&call);
+                DiagWriteEnd();
             }
 
             if (res >= 0)

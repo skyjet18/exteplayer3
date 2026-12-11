@@ -422,6 +422,13 @@ int LinuxDvbFallbackStop(void)
     return LINUXDVB_FALLBACK_NOTHING;
 }
 
+/* the status line values of linuxdvb_mipsel.c: none here */
+void LinuxDvbDiag(LinuxDvbDiag_t *diag)
+{
+    memset(diag, 0, sizeof(*diag));
+    diag->videoPts = diag->audioPts = -1;
+}
+
 static int Write(void  *_context, void *_out)
 {
     Context_t          *context  = (Context_t  *) _context;
