@@ -21,9 +21,8 @@ name: SonarCloud
 # the analysis is skipped as well.
 #
 # Actions -> SonarCloud -> Run workflow: ref = a branch, tag or commit of
-# this repository (empty = the branch selected there); ffmpeg = 6.1 (the
-# default, also for pushes and pull requests) or 9. A manual run is shown on
-# SonarCloud as a branch of that name, "-ff9" appended for FFmpeg 9.
+# this repository (empty = the branch selected there); it builds against
+# FFmpeg 9. A manual run is shown on SonarCloud as a branch of that name.
 
 on:
   push:
@@ -35,17 +34,12 @@ on:
       ref:
         description: Branch, tag or commit to analyse (empty = the selected branch)
         default: ''
-      ffmpeg:
-        description: FFmpeg to build against
-        type: choice
-        options: ['6.1', '9']
-        default: '6.1'
 
 # permissions: set for each job (read access only)
 
 # a newer push to the same branch / pull request cancels the older run
 concurrency:
-  group: sonarcloud-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ffmpeg || '6.1' }}
+  group: sonarcloud-${{ github.event.pull_request.number || inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -89,7 +83,7 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      FFMPEG_VERSION: ${{ inputs.ffmpeg || '6.1' }}
+      FFMPEG_VERSION: '9'
       FFMPEG_REPO: skyjet18/FFmpeg
       # identical to the FFmpeg builds of .github/workflows/tests.yml (if
       # that workflow is there), so both workflows can share the cached build
@@ -118,7 +112,6 @@ jobs:
         branch=""
         if [ "$EVENT" = workflow_dispatch ]; then
           branch=${REF:-$GITHUB_REF_NAME}
-          if [ "$FFMPEG_VERSION" = 9 ]; then branch="$branch-ff9"; fi
         fi
         echo "branch=$branch" >> "$GITHUB_OUTPUT"
         echo "Analysing $sha (${REF:-$GITHUB_REF_NAME}) against FFmpeg $FFMPEG_VERSION, SonarCloud branch: ${branch:-automatic}" >> "$GITHUB_STEP_SUMMARY"
@@ -128,15 +121,9 @@ jobs:
     - name: Select FFmpeg
       id: ffmpeg
       run: |
-        configure="--disable-autodetect --disable-doc --disable-ffplay --disable-debug --enable-libxml2 --enable-zlib"
-        if [ "$FFMPEG_VERSION" = 9 ]; then
-          branch=release/9.0-patched
-          configure="$configure --enable-openssl"
-          libs="-lxml2 -lz -lssl -lcrypto"
-        else
-          branch=release/6.1-patched
-          libs="-lxml2 -lz"
-        fi
+        configure="--disable-autodetect --disable-doc --disable-ffplay --disable-debug --enable-libxml2 --enable-zlib --enable-openssl"
+        branch=release/9.0-patched
+        libs="-lxml2 -lz -lssl -lcrypto"
         sha=$(git ls-remote "https://github.com/$FFMPEG_REPO" "refs/heads/$branch" | cut -f1)
         if [ -z "$sha" ]; then
           echo "::error::branch $branch not found in $FFMPEG_REPO"
