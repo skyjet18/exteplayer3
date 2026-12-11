@@ -363,10 +363,11 @@ static int trick_bytes_ok(const AVFormatContext *in)
 }
 
 /* a progressive http(s) input: not HLS or DASH, which seek by segments */
+static int url_is_http(const char *url); /* live_preroll.c */
+
 static int trick_http_input(const AVFormatContext *in)
 {
-    return in && in->url && in->iformat && in->iformat->name &&
-           (!strncmp(in->url, "http://", 7) || !strncmp(in->url, "https://", 8)) &&
+    return in && in->iformat && in->iformat->name && url_is_http(in->url) &&
            strcmp(in->iformat->name, "hls") && strcmp(in->iformat->name, "dash");
 }
 
