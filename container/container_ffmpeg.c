@@ -1242,6 +1242,44 @@ void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio)
              (int64_t)__atomic_load_n(&bitrate_audio_bytes, __ATOMIC_RELAXED) : -1;
 }
 
+/* Where the play thread spends its time, for the status line of the log: the
+ * context of a running av_read_frame() (-1 none) and since when, and the
+ * milliseconds spent reading per context in all (they wrap). 32 bit values,
+ * written by the play thread only. */
+static volatile int32_t diagReadIdx = -1;
+static volatile uint32_t diagReadStartMs;
+static volatile uint32_t diagReadTotalMs[IPTV_AV_CONTEXT_MAX_NUM];
+
+static uint32_t diag_now_ms(void)
+{
+    return (uint32_t)(av_gettime_relative() / 1000);
+}
+
+static void diag_read_begin(int idx)
+{
+    diagReadStartMs = diag_now_ms();
+    __atomic_store_n(&diagReadIdx, idx, __ATOMIC_RELEASE);
+}
+
+static void diag_read_end(void)
+{
+    int idx = __atomic_load_n(&diagReadIdx, __ATOMIC_ACQUIRE);
+
+    if (idx >= 0 && idx < IPTV_AV_CONTEXT_MAX_NUM)
+        diagReadTotalMs[idx] += diag_now_ms() - diagReadStartMs;
+    __atomic_store_n(&diagReadIdx, -1, __ATOMIC_RELEASE);
+}
+
+/* *idx: context of the running read, -1 none; *sinceMs: how long it runs;
+ * total[0..1]: ms read from context 0 and 1 in all */
+void container_ffmpeg_get_read_state(int *idx, int64_t *sinceMs, uint32_t total[2])
+{
+    *idx = __atomic_load_n(&diagReadIdx, __ATOMIC_ACQUIRE);
+    *sinceMs = *idx >= 0 ? (int64_t)(uint32_t)(diag_now_ms() - diagReadStartMs) : 0;
+    total[0] = diagReadTotalMs[0];
+    total[1] = diagReadTotalMs[1];
+}
+
 /* bytes played up to the playback position pos (90 kHz, -1 unknown), the
  * answer to "BR": -1 for a track the stream has not had (yet) */
 void container_ffmpeg_get_played_bytes(int64_t pos, int64_t *video, int64_t *audio)
@@ -4859,10 +4897,12 @@ static void FFMPEGThread(Context_t *context)
         {
             readStallStartMs = read_stall_now_ms();
             readStallActiveMs = readStallLimitMs[cAVIdx];
+            diag_read_begin(cAVIdx);
             ffmpegStatus = cAVIdx == 0 && livePreroll.state != LIVE_PREROLL_OFF ?
                 live_preroll_read(&livePreroll, avContextTab[0], &packet,
                                   av_gettime_relative() / 1000, av_read_frame) :
                 av_read_frame(avContextTab[cAVIdx], &packet);
+            diag_read_end();
             if (ffmpegStatus == LIVE_PREROLL_PENDING)
             {
                 /* held for the start buffer: the next one */

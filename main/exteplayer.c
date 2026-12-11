@@ -69,6 +69,7 @@ extern int  container_ffmpeg_audio_info_change_gen(void);
 extern void container_ffmpeg_audio_live_position(int64_t pos);
 extern int  container_ffmpeg_subtitle_info_gen(void);
 extern void container_ffmpeg_get_bitrate_bytes(int64_t *video, int64_t *audio);
+extern void container_ffmpeg_get_read_state(int *idx, int64_t *sinceMs, uint32_t total[2]);
 extern void container_ffmpeg_get_played_bytes(int64_t pos, int64_t *video, int64_t *audio);
 extern int  container_ffmpeg_read_at_end(void);
 extern int32_t container_ffmpeg_chapters(void (*fn)(void *opaque, int32_t id, const ContainerChapter_t *chapter), void *opaque);
@@ -541,9 +542,14 @@ static void LogStartSummary(int argc, char *argv[])
  * -L LOG_TIME. */
 static void LogStatus(void)
 {
-    static int64_t nextMs;
+    static int64_t nextMs, lastMs;
+    static uint32_t lastRead[2], lastWrite[2];
     struct timespec now;
-    int64_t nowMs, pts = -1, lastPts = -1, vbytes = -1, abytes = -1;
+    int64_t nowMs, pts = -1, lastPts = -1, vbytes = -1, abytes = -1, readMs = 0;
+    uint32_t readTotal[2];
+    int readIdx = -1;
+    LinuxDvbDiag_t diag;
+    char busy[48];
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     nowMs = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
@@ -556,9 +562,32 @@ static void LogStatus(void)
         g_player->container->selectedContainer->Command(g_player->container, CONTAINER_LAST_PTS, &lastPts) != 0)
         lastPts = -1;
     container_ffmpeg_get_bitrate_bytes(&vbytes, &abytes);
-    log_write(LOG_TIME != 0, "[main] status: position %"PRId64" ms, last read %"PRId64" ms, bytes v %"PRId64" a %"PRId64"%s%s\n",
+    container_ffmpeg_get_read_state(&readIdx, &readMs, readTotal);
+    LinuxDvbDiag(&diag);
+    if (readIdx >= 0)
+        snprintf(busy, sizeof(busy), "in read ctx%d %"PRId64, readIdx, readMs);
+    else if (diag.writeDev)
+        snprintf(busy, sizeof(busy), "in write %s %"PRId64,
+                 diag.writeDev == LINUXDVB_DIAG_AUDIO ? "a" : "v", diag.writeMs);
+    else
+        snprintf(busy, sizeof(busy), "idle");
+    /* The play thread: what it does right now (ms), and how many ms of the
+     * last interval it spent reading each context and writing each device;
+     * the decoder clocks without the bounds of the position. A line of the
+     * log holds 255 characters. */
+    log_write(LOG_TIME != 0, "[main] status: position %"PRId64" ms, last read %"PRId64" ms, bytes v %"PRId64" a %"PRId64
+              ", dec v %"PRId64" a %"PRId64", %s, %"PRId64" ms: rd %u/%u wr %u/%u%s%s\n",
               pts >= 0 ? pts / 90 : -1, lastPts >= 0 ? lastPts / 90 : -1, vbytes, abytes,
+              diag.videoPts >= 0 ? diag.videoPts / 90 : -1, diag.audioPts >= 0 ? diag.audioPts / 90 : -1,
+              busy, lastMs ? nowMs - lastMs : 0,
+              readTotal[0] - lastRead[0], readTotal[1] - lastRead[1],
+              diag.writeTotalMs[0] - lastWrite[0], diag.writeTotalMs[1] - lastWrite[1],
               g_player->playback->isPaused ? ", paused" : "", g_player->playback->isSeeking ? ", seeking" : "");
+    lastMs = nowMs;
+    lastRead[0] = readTotal[0];
+    lastRead[1] = readTotal[1];
+    lastWrite[0] = diag.writeTotalMs[0];
+    lastWrite[1] = diag.writeTotalMs[1];
 }
 
 /* A stall: the position stands for EP3_STALL_MS (default 2000 ms, 0 = off)

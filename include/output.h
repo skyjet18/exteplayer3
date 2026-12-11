@@ -111,6 +111,21 @@ extern Output_t DreamVideoOutput;
 #define LINUXDVB_FALLBACK_NOT_STARTED 4 /* no thread for it */
 int LinuxDvbFallbackStop(void);
 
+/* For the status line of the log: the raw decoder clocks (90 kHz, -1 none),
+ * the device of a running write and how long it runs, and the ms spent
+ * writing per device in all (index 0 video, 1 audio; they wrap). */
+#define LINUXDVB_DIAG_VIDEO 1
+#define LINUXDVB_DIAG_AUDIO 2
+typedef struct LinuxDvbDiag_s
+{
+    int64_t videoPts;
+    int64_t audioPts;
+    int writeDev;
+    int64_t writeMs;
+    uint32_t writeTotalMs[2];
+} LinuxDvbDiag_t;
+void LinuxDvbDiag(LinuxDvbDiag_t *diag);
+
 typedef struct OutputHandler_s 
 {
     char *Name;
