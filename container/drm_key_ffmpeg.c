@@ -20,7 +20,7 @@
  * key. Without --key-request a KID that is not known has no key at once,
  * as a front end that does not know the request would never answer. The
  * key goes back to
- * FFmpeg as a data: URL through the original io_open.
+ * FFmpeg as a data: URL, opened with avio_open2() (see drm_io_open()).
  *
  * This file is included by container_ffmpeg.c.
  */
@@ -513,7 +513,12 @@ static int drm_io_open(struct AVFormatContext *s, AVIOContext **pb, const char *
             return ret;
         }
         snprintf(data, sizeof(data), "data:,%s", key);
-        return drmOrigIoOpen(s, pb, data, flags, NULL);
+        /* not through the original io_open: it checks the
+         * protocol_whitelist of the context, and the one of an http(s)
+         * input (http,https,tls,rtp,tcp,udp,crypto,httpproxy) does not have
+         * "data" (EINVAL, the key never arrives). avio_open2() has no
+         * whitelist; the context closes it with avio_close() as any other. */
+        return avio_open2(pb, data, flags, &s->interrupt_callback, NULL);
     }
     return drmOrigIoOpen(s, pb, url, flags, options);
 }
