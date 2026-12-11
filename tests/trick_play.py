@@ -40,7 +40,6 @@ import argparse
 import http.server
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import threading
@@ -48,6 +47,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import integration  # noqa: E402  (Player, run)
+import ts_http  # noqa: E402  (make_fake_range_handler)
 
 SECONDS = 90
 GOP5_SECONDS = 140
@@ -362,48 +362,6 @@ def quick_changes(args, media, lead):
             player.stop()
 
 
-def make_fake_range_handler(data, state, ranges):
-    """an http server that answers a Range with 206 and the Content-Range
-    asked for, but (state["lie"]) sends from the start of the 15 s block the
-    range falls in, as many bytes as asked (an Xtream catch-up server sends
-    from the start of the minute); the last bytes right (the duration)"""
-    block = len(data) * 15 // SECONDS // 188 * 188
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            start, end = 0, len(data) - 1
-            match = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
-            if match:
-                start = int(match.group(1))
-                if match.group(2):
-                    end = min(int(match.group(2)), end)
-            ranges.append(start)
-            if start >= len(data):
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{len(data)}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            length = end - start + 1
-            sent = start if not state["lie"] or start >= len(data) - 300000 else start - start % block
-            self.send_response(206)
-            self.send_header("Content-Type", "video/mp2t")
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-            self.send_header("Content-Length", str(length))
-            self.end_headers()
-            try:
-                self.wfile.write(data[sent:sent + length])
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-    return Handler
-
-
 def fake_range(args, media, after):
     """winding over http goes by bytes; a server that sends data from before
     the range ends it at once, the input is not wound any more. after: "c"
@@ -412,7 +370,8 @@ def fake_range(args, media, after):
     video, audio = Path(args.video_output), Path(args.audio_output)
     data = media.read_bytes()
     state, ranges = {"lie": False}, []
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_fake_range_handler(data, state, ranges))
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), ts_http.make_fake_range_handler(data, ranges, SECONDS, state=state))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/media.ts"
     # FFMPEG_SILENT:0: the error lines too

@@ -16,6 +16,8 @@ static AVStream *streams[2];
 static AVInputFormat mpegts = {.name = "mpegts"};
 static AVInputFormat hls = {.name = "hls"};
 static AVFormatContext av;
+/* the live url, put together in main(): scheme "http" + "://host/..." */
+static char live_url[64];
 
 static int64_t now_ms;
 static int64_t step_ms;      /* wall time per read */
@@ -117,13 +119,18 @@ static void check_order(LivePreroll_t *p, int total, int expect_held)
 
 static void wanted(void)
 {
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     assert(live_preroll_wanted(&av, 0, 0));
     assert(!live_preroll_wanted(&av, 0, 1));         /* custom I/O */
     av.url = (char *)"/media/hdd/movie/a.ts";
     assert(!live_preroll_wanted(&av, 1, 0));          /* a file */
     av.url = (char *)"https://host/live/1.ts";
     assert(live_preroll_wanted(&av, 0, 0));
+    av.url = (char *)"httpx://host/live/1.ts";
+    assert(!live_preroll_wanted(&av, 0, 0));          /* another scheme */
+    av.url = (char *)"hls+https://host/live/1.m3u8";  /* not at the start */
+    assert(!live_preroll_wanted(&av, 0, 0));
+    av.url = (char *)"https://host/live/1.ts";
     av.iformat = &hls;
     assert(!live_preroll_wanted(&av, 0, 0));          /* HLS: own buffers */
     av.iformat = &mpegts;
@@ -138,7 +145,7 @@ static void real_time(void)
 {
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
-    setup("http://host/live/1.ts", 13);
+    setup(live_url, 13);
     live_preroll_start(p, &av, now_ms);
     assert(p->state == LIVE_PREROLL_FILL && p->stream == 0);
     /* 2 s of video = 51 video packets (first at 0, last at 2.0 s), with
@@ -153,7 +160,7 @@ static void burst(void)
 {
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     live_preroll_start(p, &av, now_ms);
     check_order(p, 100, 76);
     free(p);
@@ -164,7 +171,7 @@ static void time_limit(void)
 {
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
-    setup("http://host/live/1.ts", 1000);
+    setup(live_url, 1000);
     live_preroll_start(p, &av, now_ms);
     check_order(p, 20, 6);
     free(p);
@@ -178,7 +185,7 @@ static void read_error(void)
     AVPacket *pkt = av_packet_alloc();
     int ret, i;
     assert(p && pkt);
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     fail_at = 3;
     live_preroll_start(p, &av, now_ms);
     assert(read_one(p, pkt, &ret) == 3);
@@ -202,7 +209,7 @@ static void ts_jump(void)
 {
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     jump_at = 9; /* a video packet */
     live_preroll_start(p, &av, now_ms);
     check_order(p, 30, 10);
@@ -216,7 +223,7 @@ static void drop(void)
     AVPacket *pkt = av_packet_alloc();
     int i;
     assert(p && pkt);
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     live_preroll_start(p, &av, now_ms);
     for (i = 0; i < 10; i++)
         assert(live_preroll_read(p, &av, pkt, now_ms, fake_read) == LIVE_PREROLL_PENDING);
@@ -236,7 +243,7 @@ static void audio(void)
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
     audio_only = 1;
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     live_preroll_start(p, &av, now_ms);
     assert(p->stream == 0 && p->state == LIVE_PREROLL_FILL);
     check_order(p, 60, 51);
@@ -250,7 +257,7 @@ static void env(void)
     LivePreroll_t *p = calloc(1, sizeof(*p));
     assert(p);
     assert(!setenv("EP3_LIVE_PREROLL_MS", "0", 1));
-    setup("http://host/live/1.ts", 0);
+    setup(live_url, 0);
     live_preroll_start(p, &av, now_ms);
     assert(p->state == LIVE_PREROLL_OFF);
     assert(!setenv("EP3_LIVE_PREROLL_MS", "400", 1));
@@ -264,6 +271,7 @@ static void env(void)
 
 int main(void)
 {
+    snprintf(live_url, sizeof(live_url), "%s://host/live/1.ts", "http");
     wanted();
     real_time();
     burst();

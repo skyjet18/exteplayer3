@@ -17,11 +17,8 @@ byte 0 there would leave FFmpeg without a duration to seek by."""
 
 import argparse
 import http.server
-import math
 import os
 from pathlib import Path
-import re
-import struct
 import sys
 import tempfile
 import threading
@@ -29,49 +26,10 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import integration  # noqa: E402  (Player)
+import ts_http  # noqa: E402  (make_ts, make_fake_range_handler)
 
 SECONDS = 60
 BLOCK_SECONDS = 15
-HONEST_TAIL = 300000  # bytes at the end answered right
-
-
-def make_handler(data, ranges):
-    block = len(data) * BLOCK_SECONDS // SECONDS // 188 * 188
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            start, end = 0, len(data) - 1
-            match = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
-            if match:
-                start = int(match.group(1))
-                if match.group(2):
-                    end = min(int(match.group(2)), end)
-            ranges.append(start)
-            if start >= len(data):
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{len(data)}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            length = end - start + 1
-            # the lie: the bytes from the start of the block
-            sent = start if start >= len(data) - HONEST_TAIL else start - start % block
-            self.send_response(206)
-            self.send_header("Content-Type", "video/mp2t")
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-            self.send_header("Content-Length", str(length))
-            self.end_headers()
-            try:
-                self.wfile.write(data[sent:sent + length])
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-    return Handler
 
 
 def position_after(player, command, target_ms, timeout=15):
@@ -97,23 +55,10 @@ def main():
     parser.add_argument("--ffmpeg", required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="exteplayer3-fakerange-") as directory:
-        root = Path(directory)
-        video = root / "video.yuv"
-        with video.open("wb") as stream:
-            for frame in range(25 * SECONDS):
-                stream.write(bytes(16 + (i * 17 + frame * 11) % 220 for i in range(4096)))
-                stream.write(bytes([128]) * 2048)
-        samples = b"".join(struct.pack("<hh", int(8000 * math.sin(i * math.pi / 48)),
-                                       int(8000 * math.sin(i * math.pi / 48))) for i in range(96))
-        (root / "audio.pcm").write_bytes(samples * (500 * (SECONDS + 2)))
-        media = root / "media.ts"
-        integration.run(args.ffmpeg, "-y", "-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "64x64",
-                        "-framerate", "25", "-i", str(video), "-f", "s16le", "-ar", "48000", "-ac", "2",
-                        "-i", str(root / "audio.pcm"), "-map", "0:v", "-map", "1:a", "-t", str(SECONDS),
-                        "-c:v", "mpeg2video", "-g", "25", "-c:a", "aac", "-f", "mpegts", str(media))
-        data = media.read_bytes()
+        data = ts_http.make_ts(args.ffmpeg, Path(directory), SECONDS)
         ranges = []
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(data, ranges))
+        handler = ts_http.make_fake_range_handler(data, ranges, SECONDS, BLOCK_SECONDS)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_address[1]}/media.ts"
         # the fake decoder with a lead: without it, it sleeps the time a seek

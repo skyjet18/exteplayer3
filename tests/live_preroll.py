@@ -11,11 +11,9 @@ off:       EP3_LIVE_PREROLL_MS=0, the packets go out as they come."""
 
 import argparse
 import http.server
-import math
 import os
 from pathlib import Path
 import re
-import struct
 import sys
 import tempfile
 import threading
@@ -23,6 +21,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import integration  # noqa: E402  (Player)
+import ts_http  # noqa: E402  (make_ts)
 
 SECONDS = 20
 LUMP = 0.5
@@ -86,21 +85,7 @@ def main():
     parser.add_argument("--ffmpeg", required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="exteplayer3-preroll-") as directory:
-        root = Path(directory)
-        video = root / "video.yuv"
-        with video.open("wb") as stream:
-            for frame in range(25 * SECONDS):
-                stream.write(bytes(16 + (i * 17 + frame * 11) % 220 for i in range(4096)))
-                stream.write(bytes([128]) * 2048)
-        samples = b"".join(struct.pack("<hh", int(8000 * math.sin(i * math.pi / 48)),
-                                       int(8000 * math.sin(i * math.pi / 48))) for i in range(96))
-        (root / "audio.pcm").write_bytes(samples * (500 * (SECONDS + 2)))
-        media = root / "media.ts"
-        integration.run(args.ffmpeg, "-y", "-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "64x64",
-                        "-framerate", "25", "-i", str(video), "-f", "s16le", "-ar", "48000", "-ac", "2",
-                        "-i", str(root / "audio.pcm"), "-map", "0:v", "-map", "1:a", "-t", str(SECONDS),
-                        "-c:v", "mpeg2video", "-g", "25", "-c:a", "aac", "-f", "mpegts", str(media))
-        data = media.read_bytes()
+        data = ts_http.make_ts(args.ffmpeg, Path(directory), SECONDS)
         results = []
         for name, burst, preroll in (("real time", 0, None), ("burst", 3, None), ("off", 0, 0)):
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(data, burst))

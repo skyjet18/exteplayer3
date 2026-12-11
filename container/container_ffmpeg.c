@@ -3307,8 +3307,7 @@ static void fake_range_reset(FakeRange_t *f)
 /* a progressive http(s) input: not HLS or DASH, which seek by segments */
 static int fake_range_input(const AVFormatContext *av)
 {
-    return av && av->url && av->iformat &&
-           (!strncmp(av->url, "http://", 7) || !strncmp(av->url, "https://", 8)) &&
+    return av && av->iformat && url_is_http(av->url) &&
            strcmp(av->iformat->name, "hls") && strcmp(av->iformat->name, "dash");
 }
 
