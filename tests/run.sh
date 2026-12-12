@@ -252,6 +252,14 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexte
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/pacing_test.c tools/debug.c \
     -Wl,--gc-sections -pthread -o "$tmp/pacing"
 timeout 20 "$tmp/pacing"
+# The lead limit against the decoder clocks (EP3_LEAD_LIMIT_MS) with a test
+# clock: default, off, own clock per stream, no clock, the 33 bit wrap, a
+# clock that stands, seek, a new run after a seek or a jump, stop, held
+# through a pause, trick play, one log line per hold.
+$cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/lead_limit_test.c tools/debug.c \
+    -Wl,--gc-sections -pthread -o "$tmp/lead_limit"
+timeout 20 "$tmp/lead_limit"
 # The start buffer of a live http TS: held until 2 s of media, a burst at
 # once, the time and size limits, read errors and a new clock; ASan for the
 # held packets.
