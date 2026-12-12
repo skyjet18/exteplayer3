@@ -1727,8 +1727,12 @@ stdout and ends the player with exit code 1.
   arguments (options as they are, URLs without their query, other values as
   `...`, so headers, cookies and keys stay out).
 - **Status line** every 5 s while playing (with `LOG_TIME` printed):
-  position, last PTS read, bytes read of the video and audio track, paused
-  or seeking.
+  position, last PTS read, bytes read of the video and audio track, the raw
+  video and audio decoder clocks (`dec v ... a ...`), what the play thread
+  does right now (`in read ctxN <ms>`, `in write a|v <ms>`, `in hold a|v <ms>` or `idle`), how
+  many ms of the interval it spent reading each input, writing each device
+  and holding video and audio for the lead limit (`rd v/a wr v/a hold v/a`),
+  paused or seeking.
 - **Stalls:** when the position stands for 2 s while it plays (not paused,
   seeking, switching the audio, winding, in slow motion or at the end of the
   input), the line `[main] stall: position ... stands for ... ms, read ahead
@@ -1873,6 +1877,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_LOG` | file for every log line, as `--log`, see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_STALL_MS` | position standing this long while it plays is a stall (default `2000`, `0` = off), see [Logs for bug reports](#-logs-for-bug-reports) |
 | `EP3_OUTPUT_PACING_MS` | software playback clock, see [HiSilicon receivers](#-hisilicon-receivers) |
+| `EP3_LEAD_LIMIT_MS` | lead limit (default `15000`, `0` = off): a video or audio packet is held while its timestamp (video: DTS) is more than this ahead of the clock of its own decoder. Some drivers (Vu+ Ultimo 4K) take 40 to 100 s ahead and, after a video write blocked for long, drop part of it: the picture jumps and the sound is gone until it has caught up. Most drivers hold a few seconds and never reach it. Not in trick play or while seeking; held on through a pause (the buffer would fill up to what the driver takes meanwhile); not before the decoder clock has reached the first timestamp after a seek or a jump of the stream (more than 5 s forward or 1 s back): until then it still shows the old position; nothing is held without a decoder clock, and a clock that stands for 3 s lets the packet go. The log has one line per hold (`lead limit: video ... ms ahead of its decoder`), the status line the ms held |
 | `EP3_LIVE_PREROLL_MS` | start buffer of a live http(s) MPEG-TS (no duration, not seekable, or `-v`): the first packets are held until they span this much media (default `2000`, at most 5 s of waiting, `0` = off) and then go to the decoder at once, as the burst most servers send at the start; without it the decoder runs dry in the first seconds of a server that sends in real time from the first byte, and the picture jumps back |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_NO_CLEAR` | HiSilicon only, `1`: no decoder buffer clears at the open and the video start |
