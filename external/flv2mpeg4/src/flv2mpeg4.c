@@ -64,14 +64,14 @@ static const uint8 ff_mpeg4_c_dc_scale_table[32]={
 };
 
 
-static void copy_vol(PICTURE* flv_pic, M4V_VOL* vol)
+static void copy_vol(const PICTURE* flv_pic, M4V_VOL* vol)
 {
     vol->width = flv_pic->width;
     vol->height = flv_pic->height;
     vol->time_bits = VOL_TIME_BITS; // 0-31
 }
 
-static void copy_vop(PICTURE* flv_pic, M4V_VOP* vop, CONVCTX* c)
+static void copy_vop(const PICTURE* flv_pic, M4V_VOP* vop, const CONVCTX* c)
 {
     vop->qscale = flv_pic->qscale;
 
@@ -90,7 +90,7 @@ static void copy_vop(PICTURE* flv_pic, M4V_VOP* vop, CONVCTX* c)
     }
 }
 
-static void copy_microblock(MICROBLOCK* flv_mb, M4V_MICROBLOCK* m4v_mb)
+static void copy_microblock(const MICROBLOCK* flv_mb, M4V_MICROBLOCK* m4v_mb)
 {
     int i;
 
