@@ -11,7 +11,8 @@
  *   I and P pictures. The DC values are rounded by the conversion here;
  * - DQUANT that takes the quantiser below 1 or above 31 (clamped as in the
  *   H.263 decoder) and a header with the quantiser 0 (picture dropped);
- * - cut and damaged pictures from buffers without padding, under ASan;
+ * - cut and damaged pictures from buffers without padding, under ASan,
+ *   with nothing on stdout;
  * - a picture whose MPEG-4 form does not fit into the packet buffer. */
 
 #include <assert.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <libavcodec/avcodec.h>
 #include "flv2mpeg4/flv2mpeg4.h"
 
@@ -420,6 +422,34 @@ static int convert_exact(const uint8_t *data, int size, int width, int height, i
     return ret;
 }
 
+/* convert_exact() that fails the test if the converter writes to stdout:
+ * there exteplayer3 talks to its caller (E2iPlayer reads the lines). */
+static int convert_quiet(const uint8_t *data, int size, int width, int height, int *written)
+{
+    static FILE *sink;
+    int saved, ret;
+
+    if (!sink)
+        sink = tmpfile();
+    assert(sink);
+    fflush(stdout);
+    saved = dup(STDOUT_FILENO);
+    assert(saved >= 0);
+    if (dup2(fileno(sink), STDOUT_FILENO) != STDOUT_FILENO)
+        abort();
+    ret = convert_exact(data, size, width, height, written);
+    fflush(stdout);
+    if (dup2(saved, STDOUT_FILENO) != STDOUT_FILENO)
+        abort();
+    close(saved);
+    if (lseek(fileno(sink), 0, SEEK_END) != 0)
+    {
+        fprintf(stderr, "the converter wrote to stdout\n");
+        exit(1);
+    }
+    return ret;
+}
+
 /* DQUANT that leaves 1..31 is clamped by the H.263 decoder; the conversion
  * follows it instead of dividing by the DC scale 0 or reading behind the
  * DC scale tables. A header with the quantiser 0 drops the picture. */
@@ -474,10 +504,10 @@ static void broken_pictures(void)
 
     /* the last two bytes are zero padding, the one before them is the
      * last one of the picture */
-    assert(convert_exact(pkt->data, pkt->size, 32, 32, &written) == 0 && written == 1);
+    assert(convert_quiet(pkt->data, pkt->size, 32, 32, &written) == 0 && written == 1);
     for (len = 1; len <= pkt->size - 3; len++)
     {
-        ret = convert_exact(pkt->data, len, 32, 32, &written);
+        ret = convert_quiet(pkt->data, len, 32, 32, &written);
         if (ret >= 0 || written != 0)
         {
             fprintf(stderr, "cut picture: %d of %d bytes gave %d, %d packets\n", len, pkt->size, ret, written);
@@ -495,7 +525,7 @@ static void broken_pictures(void)
         assert(copy && packets[i]->size > 16);
         for (len = packets[i]->size / 2; len > 0; len /= 2)
         {
-            ret = convert_exact(packets[i]->data, len, 96, 64, &written);
+            ret = convert_quiet(packets[i]->data, len, 96, 64, &written);
             if (ret >= 0 || written != 0)
             {
                 fprintf(stderr, "cut %c picture %d: %d of %d bytes gave %d, %d packets\n",
@@ -513,7 +543,7 @@ static void broken_pictures(void)
                 seed = seed * 1103515245u + 12345u;
                 copy[8 + (seed >> 8) % (packets[i]->size - 8)] ^= (uint8_t)(1 + (seed >> 24) % 255);
             }
-            ret = convert_exact(copy, packets[i]->size, 96, 64, &written);
+            ret = convert_quiet(copy, packets[i]->size, 96, 64, &written);
             assert(ret == 0 ? written == 1 : ret < 0 && written == 0);
             if (ret < 0)
                 dropped++;

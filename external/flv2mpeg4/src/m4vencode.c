@@ -60,7 +60,7 @@ static const uint32 vlce_inter_MCBPC_bits[28] = {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////// 
 static void __inline encode_DC(BW* p, int level, int n)
 {
-    if(level<-255 || level>255) printf("dc overflow\n");
+    if(level<-255 || level>255) flv_log("dc overflow\n");
 
 #if 1
 	level += 256;
@@ -585,7 +585,7 @@ static __inline int encode_gop_header(BW* bw, uint32 time_ms)
 	put_bits(bw, 1, 0); // closed_gop == NO
 	put_bits(bw, 1, 0); // broken link == NO
 	
-	printf("GOP %02d:%02d:%02d\n", hour, min, sec);
+	flv_log("GOP %02d:%02d:%02d\n", hour, min, sec);
 	
 	m4v_stuffing(bw);
 	return 0;
