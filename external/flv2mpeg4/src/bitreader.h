@@ -38,7 +38,7 @@ typedef struct _BR
 } BR;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////// 
-static void init_br(BR* p, const uint8* buf, uint32 size)
+static __inline void init_br(BR* p, const uint8* buf, uint32 size)
 {
   p->buf = buf;
   p->size = size;
@@ -48,14 +48,14 @@ static void init_br(BR* p, const uint8* buf, uint32 size)
 
 /* a read behind the end of the packet sees zero bits; br_overrun() tells
  * whether more bits were taken than the packet has */
-static uint8 get_u8(BR* p)
+static __inline uint8 get_u8(BR* p)
 {
   uint8 v = p->read < p->size ? p->buf[p->read] : 0;
   p->read++;
   return v;
 }
 
-static uint32 get_u24(BR* p)
+static __inline uint32 get_u24(BR* p)
 {
   uint32 a = get_u8(p);
   uint32 b = get_u8(p);
@@ -64,7 +64,7 @@ static uint32 get_u24(BR* p)
   return (a << 16) | (b << 8) | c;
 }
 
-static uint32 get_u32(BR* p)
+static __inline uint32 get_u32(BR* p)
 {
   uint32 a = get_u8(p);
   uint32 b = get_u8(p);
@@ -74,18 +74,18 @@ static uint32 get_u32(BR* p)
   return (a << 24) | (b << 16) | (c << 8) | d;
 }
 
-static int is_eob(BR* p)
+static __inline int is_eob(const BR* p)
 {
   return p->read >= p->size;
 }
 
-static int br_overrun(BR* p)
+static __inline int br_overrun(const BR* p)
 {
   return p->read > p->size || (p->read == p->size && p->bitoffset > 0);
 }
 
 /* the 32 bits at the read position, zero behind the end of the packet */
-static uint32 show_u32(BR* p)
+static __inline uint32 show_u32(BR* p)
 {
   const uint8* pp;
   uint32 tmp = 0;
@@ -105,12 +105,12 @@ static uint32 show_u32(BR* p)
   return tmp;
 }
 
-static void skip(BR* p, uint32 skip)
+static __inline void skip(BR* p, uint32 skip)
 {
   p->read += skip;
 }
 
-static uint32 show_bits(BR* p, uint32 bits)
+static __inline uint32 show_bits(BR* p, uint32 bits)
 {
   uint32 tmp;
   
@@ -121,7 +121,7 @@ static uint32 show_bits(BR* p, uint32 bits)
   return tmp;
 }
 
-static int32 show_sbits(BR* p, uint32 bits)
+static __inline int32 show_sbits(BR* p, uint32 bits)
 {
   int32 tmp;
   
@@ -132,7 +132,7 @@ static int32 show_sbits(BR* p, uint32 bits)
   return tmp;
 }
 
-static void flash_bits(BR* p, uint32 bits)
+static __inline void flash_bits(BR* p, uint32 bits)
 {
   if (bits > 0)
   {
@@ -142,21 +142,21 @@ static void flash_bits(BR* p, uint32 bits)
   }
 }
 
-static uint32 get_bits(BR* p, uint32 bits)
+static __inline uint32 get_bits(BR* p, uint32 bits)
 {
   uint32 tmp = show_bits(p, bits);
   flash_bits(p, bits);
   return tmp;
 }
 
-static int32 get_sbits(BR* p, uint32 bits)
+static __inline int32 get_sbits(BR* p, uint32 bits)
 {
   int32 tmp = show_sbits(p, bits);
   flash_bits(p, bits);
   return tmp;
 }
 
-static void align_bits(BR* p)
+static __inline void align_bits(BR* p)
 {
   if (p->bitoffset > 0)
   {
@@ -165,7 +165,7 @@ static void align_bits(BR* p)
   }
 }
 
-static int __inline get_br_pos(BR* p)
+static int __inline get_br_pos(const BR* p)
 {
   return (p->read << 3) + p->bitoffset;
 }

@@ -350,7 +350,6 @@ static int __inline decode_intra_mb_internal(BR* p, MICROBLOCK* mb, int escape_t
 	if (dquant)
 	{
 		mb->dquant = decode_dquant(p);
-		qscale += mb->dquant;
 	}
 
 	for (i = 0; i < 6; i++)
@@ -376,7 +375,6 @@ static int __inline decode_inter_mb_internal(BR* p, MICROBLOCK* mb, int escape_t
 	if (dquant)
 	{
 		mb->dquant = decode_dquant(p);
-		qscale += mb->dquant;
 	}
 	
 	if ((cbpc & 16) == 0)
@@ -507,8 +505,7 @@ int decode_picture_header(BR* p, PICTURE* picture)
 	picture->picture_type = get_bits(p, 2);
 //	printf("picture_type: %d\n", tmp);
 
-	tmp = get_bits(p, 1);
-//	printf("deblocking flag: %d\n", tmp);
+	get_bits(p, 1); /* deblocking flag */
 
 	tmp = get_bits(p, 5);
 	/* QUANT 0 is not allowed; the conversion divides by its DC scale */
