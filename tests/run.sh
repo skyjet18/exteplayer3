@@ -85,6 +85,10 @@ for test in manager container output dvb pts pcm_export playback buffering write
         sources="$sources output/writer/mipsel/writer.c output/writer/common/misc.c"
     fi
     libs=""
+    if [ "$test" = playback ]; then
+        # av_gettime_relative() of the continue time
+        libs="$FFMPEG_BUILD/libavutil/libavutil.a -lm"
+    fi
     if [ "$test" = container ]; then
         libs="$FFMPEG_BUILD/libavformat/libavformat.a $FFMPEG_BUILD/libavcodec/libavcodec.a $FFMPEG_BUILD/libswresample/libswresample.a $FFMPEG_BUILD/libavutil/libavutil.a -lm"
     fi

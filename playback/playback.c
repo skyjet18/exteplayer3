@@ -65,6 +65,17 @@ static void PlaybackStampNew(Context_t *context)
     PlaybackStampSet(context, (void *)(uintptr_t)playback_stamp);
 }
 
+/* the time of a continue, set before the decoders run again: a write that
+ * blocked through the pause returns with OUTPUT_CONTINUE, and the play thread
+ * must not see isPaused 0 with the time of an earlier continue (a long gap,
+ * the video output reinitialized) */
+static void PlaybackStampContinue(void)
+{
+    pthread_mutex_lock(&continue_mutex);
+    last_continue_us = av_gettime_relative();
+    pthread_mutex_unlock(&continue_mutex);
+}
+
 int64_t PlaybackLastContinue(void)
 {
     int64_t value;
@@ -465,6 +476,7 @@ static int32_t PlaybackTrick(Context_t *context, int32_t speed)
     if (context->playback->isPaused)
     {
         set_pause_timeout(0);
+        PlaybackStampContinue();
         context->output->Command(context, OUTPUT_CONTINUE, NULL);
         context->playback->isPaused = 0;
     }
@@ -539,12 +551,10 @@ static int32_t PlaybackContinue(Context_t  *context)
         }
 #endif
 
+        PlaybackStampContinue();
         context->output->Command(context, OUTPUT_CONTINUE, NULL);
 
         context->playback->isPaused     = 0;
-        pthread_mutex_lock(&continue_mutex);
-        last_continue_us = av_gettime_relative();
-        pthread_mutex_unlock(&continue_mutex);
         //context->playback->isPlaying  = 1;
         context->playback->isForwarding = 0;
         context->playback->BackWard     = 0;

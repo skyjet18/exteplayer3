@@ -1,11 +1,21 @@
 #include <assert.h>
 #include "../playback/playback.c"
+#include "pts_clock.h"
+
+/* the pause timeout of main/exteplayer.c */
+void set_pause_timeout(uint8_t pause)
+{
+    (void)pause;
+}
 
 static int64_t position, captured;
 static int selected, clears, switches, seek_error;
 static int sync_error, plays;
 static int clear_error, seek_calls, dash_seek;
 static void *stamp_before_clear;
+/* PlaybackLastContinue() and isPaused when the output got OUTPUT_CONTINUE */
+static int64_t continue_time;
+static int continue_paused;
 
 static int manager_command(void *opaque, ManagerCmd_t command, void *argument)
 {
@@ -42,6 +52,10 @@ static int output_command(void *opaque, OutputCmd_t command, void *argument)
         return sync_error;
     else if (command == OUTPUT_PLAY)
         plays++;
+    else if (command == OUTPUT_CONTINUE) {
+        continue_time = PlaybackLastContinue();
+        continue_paused = context->playback->isPaused;
+    }
     return 0;
 }
 
@@ -161,6 +175,18 @@ int main(void)
         assert(clears == 7 && switches == 5 && selected == 0);
         assert(!playback.isSeeking && !playback.isAudioSwitching);
         dash_seek = 0;
+    }
+    /* the continue after a pause: when the decoders run again (a write that
+     * blocked through the pause returns), the time of this continue is
+     * already set, so the long-gap check of the play thread sees no gap */
+    {
+        int64_t before;
+        assert(!PlaybackPause(&context) && playback.isPaused);
+        before = av_gettime_relative();
+        assert(!PlaybackContinue(&context) && !playback.isPaused);
+        assert(continue_paused == 1 && continue_time >= before);
+        assert(!pts_clock_video_gap(continue_time + 1, continue_time - INT64_C(20) * 1000000,
+                                    continue_time, 0));
     }
     playback.isPlaying = 0;
     sync_error = -1;
