@@ -23,6 +23,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -134,22 +135,43 @@ static bool IsModelName(const char *line, const char *name, size_t len)
            ('\0' == line[len] || '\n' == line[len] || '\r' == line[len]);
 }
 
-/* true when /proc/stb/info/model is "gtxcombo" (the GTX Combo) or
- * "gtcombo" (the GT Combo, C20, with the same audio service), recognised by
- * the model name as in the OE-Alliance tree */
+/* true for the Amlogic SM1 driver stack (GTX audio service and decoder
+ * interface): /proc/stb/info/chipset names an SM1 SoC (S905X3, S905D3,
+ * S905Y3). Every receiver on this stack (GT Combo, GTX Combo, amlx3sd)
+ * reports it; the model names stay for older kernels. */
 static bool IsGtxComboSTB(void)
 {
-    char model[32];
+    static const char *const sm1[] = { "s905x3", "s905d3", "s905y3" };
+    char line[32];
     bool gtx = false;
-    FILE *f = fopen("/proc/stb/info/model", "r");
+    size_t i;
+    FILE *f = fopen("/proc/stb/info/chipset", "r");
 
+    if (NULL != f)
+    {
+        if (NULL != fgets(line, (int)sizeof(line), f))
+        {
+            for (i = 0; i < sizeof(sm1) / sizeof(sm1[0]) && !gtx; i++)
+            {
+                gtx = 0 == strncasecmp(line, sm1[i], strlen(sm1[i])) &&
+                      ('\0' == line[strlen(sm1[i])] || '\n' == line[strlen(sm1[i])] ||
+                       '\r' == line[strlen(sm1[i])]);
+            }
+        }
+        fclose(f);
+    }
+    if (gtx)
+    {
+        return true;
+    }
+    f = fopen("/proc/stb/info/model", "r");
     if (NULL == f)
     {
         return false;
     }
-    if (NULL != fgets(model, (int)sizeof(model), f))
+    if (NULL != fgets(line, (int)sizeof(line), f))
     {
-        gtx = IsModelName(model, "gtxcombo", 8) || IsModelName(model, "gtcombo", 7);
+        gtx = IsModelName(line, "gtxcombo", 8) || IsModelName(line, "gtcombo", 7);
     }
     fclose(f);
     return gtx;
