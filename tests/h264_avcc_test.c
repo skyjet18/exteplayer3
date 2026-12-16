@@ -1,6 +1,8 @@
 /* MP4 files of tests/h264_avcc_mp4.py through the H.264 writer: the
  * avcC of the replay clips (SPS and PPS twice, a zero byte at the end of
- * a PPS) and one with a zero byte between two PPS. The parameter sets are
+ * a PPS), one with a zero byte between two PPS, one with a PPS of over
+ * 2 KB (a slice group map) in the avcC and one with that PPS only in the
+ * first sample and no sets in the avcC. The parameter sets are
  * written once each and without trailing zeros, and libavcodec decodes
  * every frame from what the writer wrote.
  *

@@ -127,6 +127,16 @@ static inline int AvccSets(const uint8_t *data, unsigned int size, unsigned int 
     return 0;
 }
 
+/* Room that AvccToAnnexB() needs for an avcC of "size" bytes, 0 when that
+ * does not fit an unsigned int. Each set has a 2 byte length and at least
+ * one byte of data there, and becomes a 4 byte start code and the same data:
+ * at most twice its size. Lengths and stray bytes that give no set only make
+ * the bound larger than needed. */
+static inline unsigned int AvccAnnexBSize(unsigned int size)
+{
+    return size > 0x7fffffffu ? 0 : 2 * size;
+}
+
 /* The SPS and PPS of an avcC (ISO/IEC 14496-15 5.3.3.1) as Annex B, each
  * set once and without trailing zeros, the lengths checked against the
  * size of the avcC. The counts of the sets taken go to *sps and *pps.
