@@ -9,7 +9,8 @@ parameter sets in the samples become filler NAL units of the same size.
 
     python3 tests/h264_avcc_mp4.py FFMPEG DIRECTORY
 
-writes DIRECTORY/avcc-repeated.mp4 and DIRECTORY/avcc-stray.mp4.
+writes DIRECTORY/avcc-repeated.mp4, DIRECTORY/avcc-stray.mp4,
+DIRECTORY/avcc-large.mp4 and DIRECTORY/avcc-in-band.mp4.
 """
 
 import struct
@@ -50,18 +51,18 @@ class Bits:
         return bytes(out)
 
 
-def sps():
+def sps(sps_id=0, mbs_wide=4, mbs_high=4, level=31):
     b = Bits()
     b.put(77, 8)    # Main profile
     b.put(0x40, 8)  # constraint_set1_flag
-    b.put(31, 8)    # level 3.1
-    b.ue(0)         # seq_parameter_set_id
+    b.put(level, 8)
+    b.ue(sps_id)    # seq_parameter_set_id
     b.ue(0)         # log2_max_frame_num_minus4
     b.ue(2)         # pic_order_cnt_type
     b.ue(1)         # max_num_ref_frames
     b.put(0, 1)     # gaps_in_frame_num_value_allowed_flag
-    b.ue(3)         # pic_width_in_mbs_minus1
-    b.ue(3)         # pic_height_in_map_units_minus1
+    b.ue(mbs_wide - 1)  # pic_width_in_mbs_minus1
+    b.ue(mbs_high - 1)  # pic_height_in_map_units_minus1
     b.put(1, 1)     # frame_mbs_only_flag
     b.put(1, 1)     # direct_8x8_inference_flag
     b.put(0, 1)     # frame_cropping_flag
@@ -69,13 +70,22 @@ def sps():
     return b.nal(0x67)
 
 
-def pps(pps_id):
+def pps(pps_id, sps_id=0, map_units=0):
+    """With map_units, eight slice groups given by an explicit map (type 6):
+    3 bits for each map unit, some KB for a 1080p picture."""
     b = Bits()
     b.ue(pps_id)
-    b.ue(0)         # seq_parameter_set_id
+    b.ue(sps_id)    # seq_parameter_set_id
     b.put(0, 1)     # CAVLC
     b.put(0, 1)     # bottom_field_pic_order_in_frame_present_flag
-    b.ue(0)         # num_slice_groups_minus1
+    if map_units:
+        b.ue(7)                 # num_slice_groups_minus1
+        b.ue(6)                 # slice_group_map_type: explicit
+        b.ue(map_units - 1)     # pic_size_in_map_units_minus1
+        for unit in range(map_units):
+            b.put(unit % 8, 3)  # slice_group_id
+    else:
+        b.ue(0)     # num_slice_groups_minus1
     b.ue(0)         # num_ref_idx_l0_default_active_minus1
     b.ue(0)         # num_ref_idx_l1_default_active_minus1
     b.put(0, 1)     # weighted_pred_flag
@@ -140,8 +150,9 @@ def find(data, path, start=0, end=None):
     return chain
 
 
-def rewrite(mp4, avcc_sets, sps_nal):
-    """New avcC body, ancestor sizes adjusted; SPS/PPS in the samples made filler NAL units."""
+def rewrite(mp4, avcc_sets, sps_nal, in_band=False):
+    """New avcC body, ancestor sizes adjusted; SPS/PPS in the samples made
+    filler NAL units, unless they are to stay in_band."""
     data = bytearray(mp4)
     top = [kind for kind, _, _ in boxes(data, 0, len(data))]
     # the moov behind the mdat: a larger moov moves no sample
@@ -158,7 +169,7 @@ def rewrite(mp4, avcc_sets, sps_nal):
         data[pos:pos + 4] = struct.pack(">I", struct.unpack(">I", data[pos:pos + 4])[0] + delta)
     # samples: 4 byte lengths, the mdat holds them one after the other
     for kind, pos, size in boxes(data, 0, len(data)):
-        if kind == b"mdat":
+        if kind == b"mdat" and not in_band:
             p, end = pos + 8, pos + size
             while p + 4 <= end:
                 length = struct.unpack(">I", data[p:p + 4])[0]
@@ -171,9 +182,15 @@ def rewrite(mp4, avcc_sets, sps_nal):
 def write(ffmpeg, directory):
     directory = Path(directory)
     s, p0, p1 = sps(), pps(0), pps(1)
+    # a 1080p SPS and a PPS of it with a slice group map, over 2 KB; the
+    # pictures use the 64x64 sets
+    s1 = sps(1, 120, 68, 40)
+    p2 = pps(2, 1, 120 * 68)
+    assert len(p2) > 2048, len(p2)
     raw = directory / "avcc.h264"
     start = b"\0\0\0\1"
-    raw.write_bytes(start + s + start + p0 + b"".join(start + idr(n) for n in range(FRAMES)))
+    raw.write_bytes(start + s + start + p0 + start + s1 + start + p2 +
+                    b"".join(start + idr(n) for n in range(FRAMES)))
     plain = directory / "avcc-plain.mp4"
     subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "h264", "-framerate", "25", "-i", str(raw),
                     "-c", "copy", "-f", "mp4", str(plain)], check=True, timeout=60)
@@ -187,12 +204,18 @@ def write(ffmpeg, directory):
         "avcc-repeated.mp4": bytes([0xe2]) + entry(s) + entry(s) + bytes([2]) + entry(p0) + entry(p0 + b"\0"),
         # a zero byte between the two PPS that no length counts
         "avcc-stray.mp4": bytes([0xe1]) + entry(s) + bytes([2]) + entry(p0) + b"\0" + entry(p1),
+        # parameter sets of over 2 KB in the avcC
+        "avcc-large.mp4": bytes([0xe2]) + entry(s) + entry(s1) + bytes([2]) + entry(p0) + entry(p2),
     }
     paths = []
     for name, sets in variants.items():
         target = directory / name
         target.write_bytes(rewrite(mp4, sets, s))
         paths.append(target)
+    # no sets in the avcC: the writer builds one from those in the first sample
+    target = directory / "avcc-in-band.mp4"
+    target.write_bytes(rewrite(mp4, bytes([0xe0, 0]), s, in_band=True))
+    paths.append(target)
     return paths
 
 
