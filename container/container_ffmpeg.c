@@ -5287,6 +5287,12 @@ static void FFMPEGThread(Context_t *context)
                     avOut.len        = packet.size;
                     avOut.pts        = pts;
                     avOut.dts        = dts;
+                    /* The extradata of the stream as it is now: the hls
+                     * demuxer replaces the codec parameters of a stream
+                     * whose codec changes (avcodec_parameters_copy()) and
+                     * frees the extradata the track was set up with. */
+                    videoTrack->extraData = get_codecpar(videoTrack->stream)->extradata;
+                    videoTrack->extraSize = get_codecpar(videoTrack->stream)->extradata_size;
                     avOut.extradata  = videoTrack->extraData;
                     avOut.extralen   = videoTrack->extraSize;
                     avOut.frameRate  = videoTrack->frame_rate;

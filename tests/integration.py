@@ -2059,6 +2059,66 @@ def main():
             else:
                 print("SKIP HLS image heads: the hls demuxer of this FFmpeg has no skip_image_head")
 
+            # The video codec changes within an HLS playlist, here from MPEG-2
+            # to MPEG-4 Part 2 on the same PID: the hls demuxer replaces the
+            # codec parameters of the stream and frees the extradata the video
+            # track was set up with. The player takes the extradata of the
+            # stream as it is at each packet; it read the freed one before,
+            # which the ASan player reports.
+            first, second = root / "codec0.ts", root / "codec1.ts"
+            for target, codec, seconds, offset in ((first, "mpeg2video", "10", "0"),
+                                                   (second, "mpeg4", "2", "10")):
+                run(args.ffmpeg, "-y", "-f", "rawvideo", "-pixel_format", "yuv420p",
+                    "-video_size", "64x64", "-framerate", "25", "-i", str(video),
+                    "-c:v", codec, "-g", "25", "-t", seconds, "-output_ts_offset", offset,
+                    str(target))
+            resources["/codec/codec0.ts"] = first.read_bytes()
+            resources["/codec/codec1.ts"] = second.read_bytes()
+            resources["/codec/index.m3u8"] = (
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+                "#EXTINF:10.0,\ncodec0.ts\n#EXTINF:2.0,\ncodec1.ts\n#EXT-X-ENDLIST\n").encode()
+            player = Player(args.player, base + "/codec/index.m3u8")
+            try:
+                assert player.wait("PLAYBACK_PLAY")["sts"] == 0
+                player.process.wait(timeout=30)
+            finally:
+                player.stop()
+            assert any(path == "/codec/codec1.ts" for path, _ in requests), requests
+            print("PASS HLS codec change MPEG-2 -> MPEG-4: video extradata taken from the stream")
+
+            # The same through a discontinuity behind which the video comes
+            # on another PID with its timestamps starting again at 0, as with
+            # inserted adverts (SSAI): the hls demuxer copies the codec
+            # parameters of the stream again there. The video plays on past
+            # the discontinuity.
+            first, second = root / "pid0.ts", root / "pid1.ts"
+            for target, pid in ((first, "0x100"), (second, "0x200")):
+                run(args.ffmpeg, "-y", "-f", "rawvideo", "-pixel_format", "yuv420p",
+                    "-video_size", "64x64", "-framerate", "25", "-i", str(video),
+                    "-c:v", "mpeg2video", "-g", "25", "-t", "4",
+                    "-mpegts_start_pid", pid, str(target))
+            resources["/pid/pid0.ts"] = first.read_bytes()
+            resources["/pid/pid1.ts"] = second.read_bytes()
+            resources["/pid/index.m3u8"] = (
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+                "#EXTINF:4.0,\npid0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.0,\npid1.ts\n"
+                "#EXT-X-ENDLIST\n").encode()
+            player = Player(args.player, base + "/pid/index.m3u8")
+            try:
+                assert player.wait("PLAYBACK_PLAY")["sts"] == 0
+                deadline = time.monotonic() + 20
+                while player.process.poll() is None and time.monotonic() < deadline:
+                    try:
+                        player.command("j")
+                    except BrokenPipeError:
+                        break
+                    time.sleep(0.5)
+            finally:
+                player.stop()
+            shown = video_ms(player.messages)
+            assert shown > 6000, (shown, player.messages[-12:])
+            print(f"PASS HLS discontinuity with new PIDs: the video played on to {shown} ms")
+
             # A read that waits for the network (here a segment whose answer
             # is held back) holds the container lock. The track list, the
             # current track and the position are answered meanwhile; the
