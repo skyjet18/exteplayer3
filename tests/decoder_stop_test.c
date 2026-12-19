@@ -77,7 +77,8 @@ int test_close(int fd)
 }
 
 stb_type_t GetSTBType(void) { return STB_VUPLUS; }
-int8_t PlaybackDieNow(int8_t value) { (void)value; return 0; }
+static int8_t die_now;
+int8_t PlaybackDieNow(int8_t value) { if (value) die_now = 1; return die_now; }
 void E2iSendMsg(const char *format, ...) { (void)format; }
 
 static int reset_writer(void) { return 0; }
@@ -327,6 +328,27 @@ static void twice(void)
     stopped_once(0);
 }
 
+/* A late audio track: the FFMPEG thread opens and plays the audio device
+ * while the stop of the playback, which had video only so far, has come.
+ * The device stays closed, nothing reaches it; the video is stopped once. */
+static void late_audio_after_stop(void)
+{
+    int i;
+    assert(!pthread_mutex_init(&LinuxDVBmutex, NULL));
+    assert(!Command(&context, OUTPUT_OPEN, "video"));
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    PlaybackDieNow(1);
+    both(OUTPUT_STOP);
+    assert(Command(&context, OUTPUT_OPEN, "audio") < 0);
+    Command(&context, OUTPUT_PLAY, "audio");
+    assert(audiofd == -1);
+    for (i = 0; i < request_count; i++)
+        assert(requests[i].fd != AUDIO_FD);
+    assert(!Command(&context, OUTPUT_CLOSE, "video"));
+    assert(count(VIDEO_FD, VIDEO_STOP) == 1);
+    assert(count_source(VIDEO_FD, VIDEO_SELECT_SOURCE, VIDEO_SOURCE_DEMUX) == 1);
+}
+
 /* A second playback in the same process starts from the open again. */
 static void reopened(void)
 {
@@ -372,5 +394,6 @@ int main(void)
     failed += run("close after the audio mute", close_after_mute);
     failed += run("stop and close twice", twice);
     failed += run("second playback", reopened);
+    failed += run("late audio track after the stop", late_audio_after_stop);
     return failed ? 1 : 0;
 }
