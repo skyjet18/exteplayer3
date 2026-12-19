@@ -315,7 +315,8 @@ static void eac3_kept_after_ac3_start(void)
     assert(!full_switch("A_EAC3"));
 }
 
-/* A new start or a stop: the first DD+ switch after it is a full one again. */
+/* A new start: the first DD+ switch after it is a full one again. After the
+ * stop no switch reaches the decoder. */
 static void eac3_restart_after_play(void)
 {
     start_and_restart();
@@ -324,7 +325,9 @@ static void eac3_restart_after_play(void)
     assert(full_switch("A_EAC3"));
     assert(!full_switch("A_EAC3"));
     assert(!Command(&context, OUTPUT_STOP, "audio"));
-    assert(full_switch("A_EAC3"));
+    calls_reset();
+    assert(!Command(&context, OUTPUT_SWITCH, "audio"));
+    assert(!ncalls);
 }
 
 /* Every DD+ switch goes the full way where the restart is not used. */
@@ -415,8 +418,10 @@ static void passthrough_clear(void)
     assert(!clear_restarts("A_AC3"));
     assert(!unsetenv("EP3_CLEAR_RESTART"));
     assert(!Command(&context, OUTPUT_STOP, "audio"));
-    /* no decoder running: nothing to restart */
-    assert(!clear_restarts("A_AC3"));
+    /* stopped: the buffer is cleared already, nothing is restarted */
+    calls_reset();
+    assert(!Command(&context, OUTPUT_CLEAR, "audio"));
+    assert(!ncalls);
 }
 
 static int run(const char *name, void (*test)(void))
