@@ -38,7 +38,13 @@ int test_ioctl(int fd, unsigned long request, ...)
     return 0;
 }
 
-int8_t PlaybackDieNow(int8_t value) { (void)value; return 0; }
+static int8_t die_now;
+int8_t PlaybackDieNow(int8_t value)
+{
+    if (value)
+        die_now = 1;
+    return die_now;
+}
 stb_type_t GetSTBType(void) { return STB_VUPLUS; }
 
 static int reset_audio(void) { audio_resets++; return 0; }
@@ -82,6 +88,9 @@ static int audio_command(void *ctx, ManagerCmd_t command, void *argument)
 static int video_command(void *ctx, ManagerCmd_t command, void *argument)
 {
     (void)ctx;
+    /* the play asks for the track for a fallback frame rate: none */
+    if (command == MANAGER_GET_TRACK)
+        return -1;
     assert(command == MANAGER_GETENCODING);
     *(char **)argument = strdup("V_MPEG2");
     return 0;
@@ -138,6 +147,30 @@ static void video_restart_resets_the_writer(void)
     assert(requests[2] == VIDEO_SET_STREAMTYPE && requests[3] == VIDEO_PLAY);
 }
 
+/* After the stop nothing starts a decoder again: the FFMPEG thread can still
+ * be in a packet and restart the video output after a long gap, or play,
+ * clear and continue (a VIDEO_PLAY right after the stop crashed the Vu+ Solo
+ * SE driver). Only the requests before the decoder start may still come. */
+static void no_start_after_stop(void)
+{
+    int i;
+    start();
+    PlaybackDieNow(1);
+    assert(!LinuxDvbStop(&context, "video"));
+    assert(!LinuxDvbStop(&context, "audio"));
+    request_count = 0;
+    assert(!LinuxDvbSwitch(&context, "video"));
+    assert(!LinuxDvbSwitch(&context, "audio"));
+    assert(!LinuxDvbClear(&context, "video"));
+    assert(!LinuxDvbClear(&context, "audio"));
+    assert(!LinuxDvbContinue(&context, "video"));
+    assert(!LinuxDvbContinue(&context, "audio"));
+    LinuxDvbPlay(&context, "video");
+    LinuxDvbPlay(&context, "audio");
+    for (i = 0; i < request_count; i++)
+        assert(requests[i] == VIDEO_SET_STREAMTYPE || requests[i] == AUDIO_SET_BYPASS_MODE);
+}
+
 static int run(const char *name, void (*test)(void))
 {
     int status;
@@ -162,5 +195,6 @@ int main(void)
     failed += run("clear, AUDIO_CONTINUE rejected", clear_with_continue_rejected);
     failed += run("clear, AUDIO_CLEAR_BUFFER rejected", clear_rejected);
     failed += run("video restart resets the writer", video_restart_resets_the_writer);
+    failed += run("no decoder start after the stop", no_start_after_stop);
     return failed ? 1 : 0;
 }

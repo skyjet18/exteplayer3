@@ -22,14 +22,15 @@ $cc -g -fsanitize=address,undefined -Wall -Werror -Iinclude tests/drm_key16_test
 timeout 20 "$tmp/drm_key16"
 rm -f "$tmp/drm_key16"
 # Decoder restarts of the DVB output: the audio restart behind a buffer clear
-# and the video writer on OUTPUT_SWITCH "video".
+# and the video writer on OUTPUT_SWITCH "video", none after the stop.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
     tests/dvb_restart_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/dvb_restart"
 timeout 20 "$tmp/dvb_restart"
 rm -f "$tmp/dvb_restart"
 # The stop of the DVB decoders: once per device for OUTPUT_STOP and
-# OUTPUT_CLOSE together, with the requests of a recording driver.
+# OUTPUT_CLOSE together, with the requests of a recording driver; no open of
+# a late audio track after the stop.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
     tests/decoder_stop_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/decoder_stop"
