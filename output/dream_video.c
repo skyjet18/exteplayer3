@@ -139,6 +139,7 @@ typedef struct {
     uint8_t *data;
     size_t   size;
     int64_t  pts_90k;   /* -1 = unknown */
+    unsigned int gen;   /* dv_gen when the frame was written */
 } dv_qitem_t;
 
 static dv_qitem_t       dv_q[DV_Q_CAP];
@@ -155,6 +156,15 @@ static int              dv_q_paused  = 0;
 static uint64_t         dv_flush_vpts = 0;   /* PTS on screen at the last flush */
 /* DivX 3.11: the picture size goes ahead of the first frame after a start or flush */
 static int              dv_divx3_header = 1;
+/* A flush counts up dv_gen under dv_gen_mu: a frame written before it comes
+ * from the old position and never reaches the decoder of the new one, also
+ * not the frame the consumer is writing or the writer thread is queueing. */
+static unsigned int     dv_gen = 0;
+static pthread_mutex_t  dv_gen_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned int     dv_write_gen = 0;   /* writer thread only */
+/* A driver may start a new decoder at VIDEO_CLEAR_BUFFER, which takes nothing
+ * before the codec headers (SPS/PPS, VPS): the next write sends them again. */
+static int              dv_writer_reset = 0;
 
 /* sysfs helpers — best-effort, errors ignored. */
 static void dv_sysfs_write(const char *path, const char *value)
@@ -238,21 +248,24 @@ static int dv_q_push(uint8_t *data, size_t size, int64_t pts_90k)
      * The consumer waits for the decoder, so a full queue is normal. */
     while (dv_q_is_full_locked() && !dv_q_stop)
         pthread_cond_wait(&dv_q_nonfull, &dv_q_mu);
-    if (dv_q_stop) {
+    if (dv_q_stop || dv_write_gen != __atomic_load_n(&dv_gen, __ATOMIC_ACQUIRE)) {
+        /* stopped, or flushed while waiting for room */
+        int stop = dv_q_stop;
         pthread_mutex_unlock(&dv_q_mu);
         free(data);
-        return -1;
+        return stop ? -1 : 0;
     }
     dv_q[dv_q_head].data    = data;
     dv_q[dv_q_head].size    = size;
     dv_q[dv_q_head].pts_90k = pts_90k;
+    dv_q[dv_q_head].gen     = dv_write_gen;
     dv_q_head = (dv_q_head + 1) % DV_Q_CAP;
     pthread_cond_signal(&dv_q_nonemp);
     pthread_mutex_unlock(&dv_q_mu);
     return 0;
 }
 
-static int dv_q_pop(uint8_t **data_out, size_t *size_out, int64_t *pts_out)
+static int dv_q_pop(uint8_t **data_out, size_t *size_out, int64_t *pts_out, unsigned int *gen_out)
 {
     pthread_mutex_lock(&dv_q_mu);
     while ((dv_q_is_empty_locked() || dv_q_paused) && !dv_q_stop) {
@@ -265,6 +278,7 @@ static int dv_q_pop(uint8_t **data_out, size_t *size_out, int64_t *pts_out)
     *data_out = dv_q[dv_q_tail].data;
     *size_out = dv_q[dv_q_tail].size;
     *pts_out  = dv_q[dv_q_tail].pts_90k;
+    *gen_out  = dv_q[dv_q_tail].gen;
     dv_q_tail = (dv_q_tail + 1) % DV_Q_CAP;
     pthread_cond_signal(&dv_q_nonfull);
     pthread_mutex_unlock(&dv_q_mu);
@@ -336,6 +350,7 @@ static void dv_take_events(int fd)
         if (evt[0] == DV_EVENT_DISCONTINUE) {
             DV_DBG("PTS jump, flushing the video buffer");
             (void)ioctl(fd, VIDEO_CLEAR_BUFFER);
+            __atomic_store_n(&dv_writer_reset, 1, __ATOMIC_RELEASE);
             dv_divx3_header = 1;
             __atomic_store_n(&dv_flush_vpts, dv_tsync_read("/sys/class/tsync/pts_video"), __ATOMIC_RELAXED);
         }
@@ -348,7 +363,7 @@ static void dv_take_events(int fd)
  *   - drains VIDEO_GET_EVENT at the start
  *   - polls VIDEO_GET_PTS regularly between SET_FRAMEs
  *   - on EAGAIN: waits on amvideo_poll. */
-static int dv_submit_frame(int fd, const uint8_t *data, size_t size, int64_t pts_90k)
+static int dv_submit_frame(int fd, const uint8_t *data, size_t size, int64_t pts_90k, unsigned int gen)
 {
     struct video_frame fr;
     memset(&fr, 0, sizeof(fr));
@@ -384,7 +399,14 @@ static int dv_submit_frame(int fd, const uint8_t *data, size_t size, int64_t pts
             clock_gettime(CLOCK_MONOTONIC, &t0);
             continue;
         }
+        /* a flush since the frame was written: it is from before a seek */
+        pthread_mutex_lock(&dv_gen_mu);
+        if (gen != dv_gen) {
+            pthread_mutex_unlock(&dv_gen_mu);
+            return 0;
+        }
         int rc = ioctl(fd, VIDEO_SET_FRAME, &fr);
+        pthread_mutex_unlock(&dv_gen_mu);
         if (rc >= 0) {
             /* the driver takes what fits and returns the byte count; the
              * rest follows without a PTS once there is room */
@@ -424,6 +446,7 @@ static int dv_submit_frame(int fd, const uint8_t *data, size_t size, int64_t pts
         if (waited_ms > DV_STALL_MS && (int64_t)(pcr - pcr0) > DV_STALL_MS * 45LL) {
             DV_DBG("decoder stalled, video PTS stood still for %ld ms, clearing the video buffer", waited_ms);
             (void)ioctl(fd, VIDEO_CLEAR_BUFFER);
+            __atomic_store_n(&dv_writer_reset, 1, __ATOMIC_RELEASE);
             __atomic_store_n(&dv_flush_vpts, dv_tsync_read("/sys/class/tsync/pts_video"), __ATOMIC_RELAXED);
             dv_st_dropped++;
             return 0;
@@ -444,7 +467,7 @@ static uint64_t dv_now_ns(void)
  * behind a seek, the PTS on screen does not. Free until the decoder shows
  * frames after a flush, and while it stands without a pause, the stall
  * check in dv_submit_frame handles that. */
-static void dv_wait_lead(int64_t pts_90k)
+static void dv_wait_lead(int64_t pts_90k, unsigned int gen)
 {
     static uint64_t last_vpts = 0;  /* consumer thread only */
     static int still_ms = 0;
@@ -454,6 +477,8 @@ static void dv_wait_lead(int64_t pts_90k)
             dv_wait_unpaused();
             continue;
         }
+        if (gen != __atomic_load_n(&dv_gen, __ATOMIC_ACQUIRE))
+            return;
         uint64_t vpts = dv_tsync_read("/sys/class/tsync/pts_video");
         if (pts_90k < 0 || vpts == __atomic_load_n(&dv_flush_vpts, __ATOMIC_RELAXED))
             return;
@@ -483,7 +508,8 @@ static void *dv_consumer_main(void *arg)
         uint8_t *buf = NULL;
         size_t   sz  = 0;
         int64_t  pts_container = -1;
-        if (dv_q_pop(&buf, &sz, &pts_container) < 0) break;
+        unsigned int gen = 0;
+        if (dv_q_pop(&buf, &sz, &pts_container, &gen) < 0) break;
         pthread_mutex_lock(&dv_q_mu);
         int qd = dv_q_depth_locked();
         pthread_mutex_unlock(&dv_q_mu);
@@ -493,8 +519,8 @@ static void *dv_consumer_main(void *arg)
         if (fr_pts < 0)
             fr_pts = pts_90k_mono;
 
-        dv_wait_lead(fr_pts);
-        if (dv_fd >= 0) dv_submit_frame(dv_fd, buf, sz, fr_pts);
+        dv_wait_lead(fr_pts, gen);
+        if (dv_fd >= 0) dv_submit_frame(dv_fd, buf, sz, fr_pts, gen);
         free(buf);
         pts_90k_mono += (int64_t)(dv_frame_dur_ns * 90 / 1000000);
         uint64_t now = dv_now_ns();
@@ -874,6 +900,10 @@ static int DreamVideoWrite(void *_context, void *_out)
         pthread_mutex_unlock(&dv_mutex);
         return cERR_DREAMVIDEO_ERROR;
     }
+    /* this frame belongs to the position after the last flush */
+    dv_write_gen = __atomic_load_n(&dv_gen, __ATOMIC_ACQUIRE);
+    if (__atomic_exchange_n(&dv_writer_reset, 0, __ATOMIC_ACQ_REL) && writer->reset)
+        writer->reset();
     /* the queue may wait for room; position, pause and flush must not */
     pthread_mutex_unlock(&dv_mutex);
 
@@ -924,8 +954,12 @@ static int DreamVideoCommand(void *_context, OutputCmd_t cmd, void *arg)
     case OUTPUT_FLUSH:
     case OUTPUT_CLEAR:
         pthread_mutex_lock(&dv_mutex);
+        pthread_mutex_lock(&dv_gen_mu);
+        __atomic_add_fetch(&dv_gen, 1, __ATOMIC_ACQ_REL);
         dv_q_drain();
         if (dv_fd >= 0) (void)ioctl(dv_fd, VIDEO_CLEAR_BUFFER);
+        pthread_mutex_unlock(&dv_gen_mu);
+        __atomic_store_n(&dv_writer_reset, 1, __ATOMIC_RELEASE);
         dv_divx3_header = 1;
         __atomic_store_n(&dv_flush_vpts, dv_tsync_read("/sys/class/tsync/pts_video"), __ATOMIC_RELAXED);
         pthread_mutex_unlock(&dv_mutex);
