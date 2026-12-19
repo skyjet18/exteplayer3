@@ -207,6 +207,8 @@ int main(void)
      * (the position was 95443711 ms): the first PTS written is the
      * position until the decoder shows the data */
     video_fails = audio_fails = 0;
+    /* a new playback after the stop: the step of its open that allows the start */
+    assert(LinuxDvbOpenAllowed(&videoStopped));
     assert(!Command(&context, OUTPUT_PLAY, "video"));
     write_video(0);
     write_video(3600);

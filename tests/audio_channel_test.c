@@ -213,6 +213,9 @@ static void stop_resets_to_stereo(void)
     request_count = 0;
     assert(!Command(&context, OUTPUT_STOP, "audio"));
     assert(selections(0, got, 4) == 0);
+    /* the next playback opens the device again (no device here: only the
+     * step of the open that allows a start after the stop) */
+    assert(LinuxDvbOpenAllowed(&audioStopped));
     request_count = 0;
     assert(!Command(&context, OUTPUT_PLAY, "audio"));
     assert(selections(0, got, 4) == 1 && got[0] == AUDIO_MONO_RIGHT);
