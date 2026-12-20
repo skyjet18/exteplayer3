@@ -10,8 +10,9 @@
 #include "writer.h"
 
 /* The SPS level limit of the H.264 writer as a MIPS build has it: run.sh
- * builds this program with -DH264_LEVEL41_DEFAULT=1. The host build of the
- * writer keeps the level (tests/output_test.c). The constraint_set4/5 flags
+ * builds this program with -DH264_LEVEL41_DEFAULT=1, EP3_H264_LEVEL41=0 gives
+ * the default of other CPUs: only levels above 5.1 are limited, to 5.1. The
+ * host build of the writer keeps the level (tests/output_test.c). The constraint_set4/5 flags
  * of High profile SPS and EP3_H264_CONSTRAINED_HIGH. The settings are read
  * once per process, so every case runs in a child of its own. */
 
@@ -74,6 +75,13 @@ static void other_profile_kept(void) { write_level(110, 42, 42); }
 static void empty_keeps_default(void) { assert(!setenv("EP3_H264_LEVEL41", "", 1)); write_level(100, 42, 41); }
 static void forced_off(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(100, 42, 42); }
 static void forced_on(void) { assert(!setenv("EP3_H264_LEVEL41", "1", 1)); write_level(100, 42, 41); }
+/* levels above 5.1 on any CPU, also without the 4.1 limit */
+static void level_6_limited(void) { write_level(100, 60, 41); }
+static void level_6_without_41(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(100, 60, 51); }
+static void level_62_without_41(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(77, 62, 51); }
+static void level_52_without_41(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(100, 52, 51); }
+static void level_51_without_41(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(100, 51, 51); }
+static void high10_level_6_kept(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_level(110, 60, 60); }
 
 /* constraint_set4/5 of a High profile SPS (0x0C), from the avcC and from
  * an Annex B packet: written as "expected". */
@@ -111,14 +119,14 @@ static void constrained_high_on(void) { assert(!setenv("EP3_H264_CONSTRAINED_HIG
 /* The level limit for the SPS of the stream: an Annex B packet (TS, HLS),
  * the in-band SPS of a packet with NAL lengths, the avcC; a SPS with
  * nal_ref_idc 1; the Constrained High flags together with the level. Each
- * SPS is written with "flags" and "level", the buffers of the caller stay
- * as they are. */
-static void write_inband(uint8_t header, uint8_t flags, uint8_t level)
+ * SPS of level "in" is written with "flags" and "level", the buffers of the
+ * caller stay as they are. */
+static void write_inband(uint8_t header, uint8_t in, uint8_t flags, uint8_t level)
 {
-    uint8_t annexb[] = {0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, header, 100, 12, 51, 0xac, 0, 0, 0, 1,
+    uint8_t annexb[] = {0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, header, 100, 12, in, 0xac, 0, 0, 0, 1,
                         104, 1, 0, 0, 0, 1, 101, 136};
-    uint8_t avcc[] = {1, 100, 12, 51, 255, 225, 0, 4, header, 100, 12, 51, 1, 0, 2, 104, 1};
-    uint8_t lengths[] = {0, 0, 0, 5, header, 100, 12, 51, 0xac, 0, 0, 0, 2, 104, 1, 0, 0, 0, 2, 101, 136};
+    uint8_t avcc[] = {1, 100, 12, in, 255, 225, 0, 4, header, 100, 12, in, 1, 0, 2, 104, 1};
+    uint8_t lengths[] = {0, 0, 0, 5, header, 100, 12, in, 0xac, 0, 0, 0, 2, 104, 1, 0, 0, 0, 2, 101, 136};
     uint8_t annexb_copy[sizeof(annexb)], lengths_copy[sizeof(lengths)];
     WriterAVCallData_t call = {.fd = 1, .data = annexb, .len = sizeof(annexb), .Pts = 90000,
                                .Dts = 86400, .WriteV = capture};
@@ -163,17 +171,18 @@ static void write_inband(uint8_t header, uint8_t flags, uint8_t level)
             sets++;
         }
     }
-    assert(sets == 1 && avcc[3] == 51 && avcc[11] == 51);
+    assert(sets == 1 && avcc[3] == in && avcc[11] == in);
     WriterVideoH264.reset();
 }
 
-static void inband_limited(void) { write_inband(0x67, 0, 41); }
-static void inband_nal_ref_idc_1(void) { write_inband(0x27, 0, 41); }
-static void inband_off(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_inband(0x67, 0, 51); }
+static void inband_limited(void) { write_inband(0x67, 51, 0, 41); }
+static void inband_nal_ref_idc_1(void) { write_inband(0x27, 51, 0, 41); }
+static void inband_off(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_inband(0x67, 51, 0, 51); }
+static void inband_level_6_without_41(void) { assert(!setenv("EP3_H264_LEVEL41", "0", 1)); write_inband(0x67, 60, 0, 51); }
 static void inband_constrained_high_kept(void)
 {
     assert(!setenv("EP3_H264_CONSTRAINED_HIGH", "0", 1));
-    write_inband(0x67, 12, 41);
+    write_inband(0x67, 51, 12, 41);
 }
 
 static int run(const char *name, void (*test)(void))
@@ -205,6 +214,12 @@ int main(void)
     failed += run("empty EP3_H264_LEVEL41 keeps the build default", empty_keeps_default);
     failed += run("EP3_H264_LEVEL41=0", forced_off);
     failed += run("EP3_H264_LEVEL41=1", forced_on);
+    failed += run("level 6.0 written as 4.1", level_6_limited);
+    failed += run("EP3_H264_LEVEL41=0: level 6.0 written as 5.1", level_6_without_41);
+    failed += run("EP3_H264_LEVEL41=0: main level 6.2 written as 5.1", level_62_without_41);
+    failed += run("EP3_H264_LEVEL41=0: level 5.2 written as 5.1", level_52_without_41);
+    failed += run("EP3_H264_LEVEL41=0: level 5.1 kept", level_51_without_41);
+    failed += run("EP3_H264_LEVEL41=0: high 10 level 6.0 kept", high10_level_6_kept);
     failed += run("constrained high: flags cleared by default", constrained_high_default);
     failed += run("empty EP3_H264_CONSTRAINED_HIGH keeps the default", constrained_high_empty);
     failed += run("EP3_H264_CONSTRAINED_HIGH=0 keeps the flags", constrained_high_off);
@@ -212,6 +227,7 @@ int main(void)
     failed += run("in-band and Annex B SPS level 5.1 written as 4.1", inband_limited);
     failed += run("SPS with nal_ref_idc 1 written as 4.1", inband_nal_ref_idc_1);
     failed += run("EP3_H264_LEVEL41=0 keeps the in-band level", inband_off);
+    failed += run("EP3_H264_LEVEL41=0: in-band level 6.0 written as 5.1", inband_level_6_without_41);
     failed += run("level 4.1 with the Constrained High flags kept", inband_constrained_high_kept);
     return failed ? 1 : 0;
 }
