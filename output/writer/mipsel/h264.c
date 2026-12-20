@@ -233,8 +233,29 @@ static int LimitSpsLevelWanted(void)
     return wanted;
 }
 
-/* Log the level of a SPS from avcC and limit it to 4.1 where wanted, see
- * LimitSpsLevelWanted(). */
+/* Streams marked level 5.2 or 6.x even at 720p get no picture from the
+ * decoder of an ARM Broadcom box (Vu+ Uno 4K SE: 5.2 and 6.0 stay black,
+ * the same clip as 5.1 plays). Levels above 5.1 are written as 5.1 on any
+ * CPU: 5.2 has the same frame buffer size (MaxDpbMbs) as 5.1, only more
+ * throughput, and 6.x is beyond every receiver decoder. */
+#define SPS_LEVEL_DECODER_MAX 51
+
+/* The level to write instead of "level", or -1 when it stays. */
+static int SpsLevelLimit(uint8_t level)
+{
+    if (level > 0x29 && LimitSpsLevelWanted())
+    {
+        return 0x29;
+    }
+    if (level > SPS_LEVEL_DECODER_MAX)
+    {
+        return SPS_LEVEL_DECODER_MAX;
+    }
+    return -1;
+}
+
+/* Log the level of a SPS from avcC and limit it where wanted, see
+ * SpsLevelLimit(). */
 static void LimitSpsLevel(unsigned char *sps, unsigned int len)
 {
     static const uint8_t profile_num[] = { 66, 77, 88, 100 };
@@ -250,10 +271,12 @@ static void LimitSpsLevel(unsigned char *sps, unsigned int len)
         if (sps[1] == profile_num[i])
         {
             uint8_t level_org = sps[3];
-            if (level_org > 0x29 && LimitSpsLevelWanted())
+            int level = SpsLevelLimit(level_org);
+            if (level >= 0)
             {
-                h264_printf(10, "H264 %s profile@%d.%d patched down to 4.1!", profile_str[i], level_org / 10 , level_org % 10);
-                sps[3] = 0x29; // level 4.1
+                h264_printf(10, "H264 %s profile@%d.%d patched down to %d.%d!", profile_str[i],
+                            level_org / 10, level_org % 10, level / 10, level % 10);
+                sps[3] = (unsigned char)level;
             }
             else
             {
@@ -340,11 +363,11 @@ static int SpsConstraintByte(const uint8_t *sps, unsigned int len)
 }
 
 /* The level byte to write for the SPS NAL unit "sps" of "len" bytes, or -1
- * when it stays as it is: the limit of LimitSpsLevel() for the SPS of the
+ * when it stays as it is: the limit of SpsLevelLimit() for the SPS of the
  * stream (in-band, Annex B), without its log line for every SPS. */
 static int SpsLevelByte(const uint8_t *sps, unsigned int len)
 {
-    if (len < 4 || (sps[0] & 0x1f) != 7 || sps[3] <= 0x29 || !LimitSpsLevelWanted())
+    if (len < 4 || (sps[0] & 0x1f) != 7)
     {
         return -1;
     }
@@ -354,7 +377,7 @@ static int SpsLevelByte(const uint8_t *sps, unsigned int len)
     case 77:
     case 88:
     case 100:
-        return 0x29;
+        return SpsLevelLimit(sps[3]);
     default:
         return -1;
     }
@@ -372,7 +395,7 @@ typedef struct
 /* The constraint byte and the level byte to write for a SPS, see
  * SpsConstraintByte() and SpsLevelByte(), into the next two bytes of
  * "bytes": 0 when both stay as they are or there is no room. Both are
- * RBSP bytes (see SpsConstraintByte()), and a level of 4.1 is not 0. */
+ * RBSP bytes (see SpsConstraintByte()), and a limited level is not 0. */
 static int SpsPatch(const uint8_t *sps, unsigned int len, ConstraintBytes_t *bytes)
 {
     int constraint;
