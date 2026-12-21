@@ -2300,6 +2300,59 @@ def main():
                 player.stop()
             print("PASS audio switch while paused: the track changes and the switch succeeds")
 
+            # Where the new track starts then, with a decoder that holds 8 s of
+            # video ahead of what it shows: on continue the playback goes on
+            # from the position of the pause with audio of the new track, not
+            # only from the read position 8 s later. A seek after the continue
+            # is not undone.
+            def paused_switch(target, *after_continue):
+                player = Player(args.player, "-L", "LINUXDVB_DEBUG_LEVEL:20", target,
+                                env=dict(os.environ, EP3_FAKE_VIDEO_LEAD="8000"))
+                try:
+                    assert player.wait("PLAYBACK_PLAY")["sts"] == 0
+                    assert len(player.wait("a_l")) == 2
+                    time.sleep(2)
+                    player.command("j")
+                    before = player.wait("J")["ms"]
+                    player.command("p")
+                    assert player.wait("PLAYBACK_PAUSE")["sts"] == 0
+                    player.command("ai1")
+                    assert player.wait("a_s")["sts"] == 0
+                    size = os.fstat(player.log.fileno()).st_size
+                    player.command("c")
+                    assert player.wait("PLAYBACK_CONTINUE")["sts"] == 0
+                    for command in after_continue:
+                        player.command(command)
+                    time.sleep(2)
+                    player.command("j")
+                    after = player.wait("J")["ms"]
+                    player.command("q")
+                    player.process.wait(timeout=5)
+                    end = os.fstat(player.log.fileno()).st_size
+                    log = os.pread(player.log.fileno(), end - size, size).decode(errors="replace")
+                finally:
+                    player.stop()
+                written, pts = [], None
+                for line in log.splitlines():
+                    if "DataLength=" in line and "Pts=" in line:
+                        pts = int(line.split("Pts=")[1].split()[0])
+                    elif line.endswith(("] v1 a0", "] v0 a1")) and pts is not None:
+                        if pts < 0x200000000:
+                            written.append(("v" if line.endswith("v1 a0") else "a", pts // 90))
+                        pts = None
+                return before, after, written
+
+            for target in (str(dual), base + "/segsw.mpd"):
+                before, after, written = paused_switch(target)
+                for kind in "va":
+                    first = min((ms for name, ms in written if name == kind), default=None)
+                    assert first is not None and before - 2500 <= first <= before + 1500, (
+                        target, kind, before, first, written[:5])
+                assert before <= after <= before + 4500, (target, before, after)
+            before, after, _ = paused_switch(str(dual), "gf9")
+            assert 8000 <= after <= 12500, (before, after)
+            print("PASS audio switch while paused: continue goes on from the position of the pause")
+
             # --start: the seek comes before the first packet. The fake output
             # logs the PTS of every packet it gets (LINUXDVB debug level 20).
             run(args.ffmpeg, "-y", "-i", str(media), "-c", "copy", "-f", "hls", "-hls_time", "1",

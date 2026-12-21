@@ -1002,6 +1002,36 @@ int main(void)
         assert(!container_ffmpeg_switch_audio(&context, &selected));
         assert(!g_do_seek_target_seconds && dashAudioResetPending);
         dashAudioResetPending = 0;
+        /* paused: no seek, the position is noted for the continue; a second
+         * switch in the same pause keeps it */
+        playback.isDash = 0;
+        playback.isPaused = 1;
+        playback.Command = seek_playback;
+        av.duration = 60 * AV_TIME_BASE;
+        latestPts = 2013750;
+        latest_pts_publish();
+        selected = 1;
+        assert(!container_ffmpeg_switch_audio(&context, &selected));
+        assert(!g_do_seek_target_seconds && streams[1].discard == AVDISCARD_DEFAULT);
+        assert(playback.seekOnContinue && playback.seekOnContinuePts == 2013750);
+        playback.seekOnContinuePts = 90000;
+        selected = 0;
+        assert(!container_ffmpeg_switch_audio(&context, &selected));
+        assert(playback.seekOnContinue && playback.seekOnContinuePts == 90000);
+        /* not a position the decoder still has from before the last seek, and
+         * not on a live stream */
+        playback.seekOnContinue = 0;
+        latestPts = 0;
+        latest_pts_publish();
+        assert(!container_ffmpeg_switch_audio(&context, &selected));
+        assert(!playback.seekOnContinue);
+        latestPts = 2013750;
+        latest_pts_publish();
+        av.duration = AV_NOPTS_VALUE;
+        assert(!container_ffmpeg_switch_audio(&context, &selected));
+        assert(!playback.seekOnContinue && !g_do_seek_target_seconds);
+        latestPts = 0;
+        latest_pts_publish();
         use_custom_io[0] = 0;
         avContextTab[0] = NULL;
     }

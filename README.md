@@ -1784,7 +1784,7 @@ track switch or list waits for the reading thread.
 | `n0`, `n1` | loop mode off/on | `{"N":{"isLoop":...}}` |
 | `o<flags>` | progressive download flags | `PROGRESSIVE_DOWNLOAD` |
 | `al`, `ac` | audio track list, current audio track | `a_l`, `a_c` |
-| `a<id>`, `ai<index>` | switch audio by ID or by list position | `{"a_s":{"id":...,"sts":...}}` |
+| `a<id>`, `ai<index>` | switch audio by ID or by list position. While paused the new track plays from the position of the pause on `c`, unless the input cannot seek back | `{"a_s":{"id":...,"sts":...}}` |
 | `am`, `am<n>` | dual mono channel | `a_m` |
 | `sl`, `sc` | subtitle track list, current subtitle track | `s_l`, `s_c` |
 | `s<id>`, `si<index>`, `s-1` | switch subtitles, `-1` off | `{"s_s":{"id":...,"sts":...}}` |
