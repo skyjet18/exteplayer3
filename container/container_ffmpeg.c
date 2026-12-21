@@ -8745,14 +8745,31 @@ static int32_t container_ffmpeg_switch_audio(Context_t *context, int32_t *arg)
             return cERR_CONTAINER_FFMPEG_ERR;
         }
     }
-    /* PLAYBACK_SEEK is refused while paused or in trick play. The switch then
-     * takes effect at the read position, as it does on streams without duration.
+    /* PLAYBACK_SEEK is refused while paused or in trick play. In a pause the
+     * position is noted for the continue, which seeks there. In trick play the
+     * switch takes effect at the read position, as on streams without duration.
      * Static DASH seeks as well: the demuxer starts the new representation at
      * its read position, ahead of the playback by all that has been read ahead,
      * and without the seek the reset of the A/V buffers jumps there. */
-    if ((!avContextTab[0] || use_custom_io[0] || avContextTab[0]->duration > 0) &&
-        !context->playback->isPaused && !context->playback->isForwarding &&
-        !context->playback->BackWard && !context->playback->SlowMotion)
+    bool seekable = (!avContextTab[0] || use_custom_io[0] || avContextTab[0]->duration > 0) &&
+        !context->playback->isForwarding && !context->playback->BackWard &&
+        !context->playback->SlowMotion;
+    if (seekable && context->playback->isPaused)
+    {
+        /* Taken here: the output switch clears the audio decoder (DASH: both),
+         * its position may be gone then, also for a second switch in the same
+         * pause. A position behind all that has been written is one of before
+         * the start or the last seek, see the seek of the play thread. */
+        int64_t pts = -1;
+        if (!context->playback->seekOnContinue &&
+            context->playback->Command(context, PLAYBACK_PTS, &pts) == 0 &&
+            pts >= 0 && pts != INVALID_PTS_VALUE && pts <= latest_pts_read() + 2 * 90000)
+        {
+            context->playback->seekOnContinuePts = pts;
+            context->playback->seekOnContinue = 1;
+        }
+    }
+    else if (seekable)
     {
         ret = context->playback->Command(context, PLAYBACK_SEEK, &sec);
         /* DASH switched without a seek before: it still can */

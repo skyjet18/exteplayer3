@@ -52,6 +52,10 @@ typedef struct PlaybackHandler_s
     uint32_t httpTimeout; // in ms
 
     void *stamp;
+
+    /* an audio switch while paused: the continue seeks to this position (PTS) */
+    uint8_t seekOnContinue;
+    int64_t seekOnContinuePts;
 } PlaybackHandler_t;
 
 #endif

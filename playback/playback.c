@@ -399,9 +399,10 @@ static int PlaybackPlay(Context_t  *context)
     return ret;
 }
 
+static int32_t PlaybackSeekCmd(Context_t  *context, int64_t *pos, ContainerCmd_t containerCmd);
+
 #ifdef HAVE_KEYFRAME_TRICK
 static int32_t PlaybackContinue(Context_t  *context);
-static int32_t PlaybackSeekCmd(Context_t  *context, int64_t *pos, ContainerCmd_t containerCmd);
 
 /* the stream PTS to play on from after the trick play */
 static int64_t trickResumePts = INVALID_PTS_VALUE;
@@ -510,6 +511,8 @@ static int PlaybackPause(Context_t  *context)
         }
 #endif
         set_pause_timeout(1);
+        /* left over from a pause that ended with winding or slow motion */
+        context->playback->seekOnContinue = 0;
         
         context->playback->isPaused     = 1;
         
@@ -541,7 +544,11 @@ static int32_t PlaybackContinue(Context_t  *context)
        (context->playback->isPaused || context->playback->isForwarding || 
         context->playback->BackWard || context->playback->SlowMotion)) 
     {
+        /* only from the pause itself: winding and slow motion moved on */
+        bool audioSwitched = context->playback->seekOnContinue && context->playback->isPaused &&
+                             !context->playback->SlowMotion;
 
+        context->playback->seekOnContinue = 0;
         set_pause_timeout(0);
 
 #ifdef HAVE_KEYFRAME_TRICK
@@ -570,8 +577,18 @@ static int32_t PlaybackContinue(Context_t  *context)
             int64_t ms = trickResumePts / 90;
             trickResumePts = INVALID_PTS_VALUE;
             PlaybackSeekCmd(context, &ms, CONTAINER_SEEK_ABS_MS);
+            audioSwitched = false;
         }
 #endif
+        /* The audio track was switched in the pause, which refuses the seek of
+         * the switch: done now. Without it the new track is heard only from
+         * the read position on. Refused (an input that cannot seek back) it
+         * stays at that. */
+        if (audioSwitched)
+        {
+            int64_t ms = context->playback->seekOnContinuePts / 90;
+            PlaybackSeekCmd(context, &ms, CONTAINER_SEEK_ABS_MS);
+        }
     }
     else
     {
