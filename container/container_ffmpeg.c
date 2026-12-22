@@ -3308,9 +3308,12 @@ static int64_t ts_seek_position(int64_t time_us, int64_t duration_us,
     return target / packet_size * packet_size;
 }
 
-static int fast_http_ts_seek(AVFormatContext *av, int64_t relative_us)
+/* new_request: not by reading on in the answer the input has, as avio_seek()
+ * does for a target that may be in the receive buffer of the socket */
+static int fast_http_ts_seek(AVFormatContext *av, int64_t relative_us, int new_request)
 {
     int64_t packet_size, target;
+    int ret, direct;
     if (!av->pb || !(av->pb->seekable & AVIO_SEEKABLE_NORMAL) ||
         !av->iformat || strcmp(av->iformat->name, "mpegts") ||
         !av->url || (strncmp(av->url, "http://", 7) && strncmp(av->url, "https://", 8)) ||
@@ -3319,7 +3322,12 @@ static int fast_http_ts_seek(AVFormatContext *av, int64_t relative_us)
     target = ts_seek_position(relative_us, av->duration, avio_size(av->pb), packet_size);
     if (target < 0)
         return -1;
-    return avformat_seek_file(av, -1, INT64_MIN, target, INT64_MAX, AVSEEK_FLAG_BYTE);
+    direct = av->pb->direct;
+    if (new_request)
+        av->pb->direct = 1;
+    ret = avformat_seek_file(av, -1, INT64_MIN, target, INT64_MAX, AVSEEK_FLAG_BYTE);
+    av->pb->direct = direct;
+    return ret;
 }
 
 /* An http(s) server that answers a Range with 206 and the Content-Range
@@ -3328,7 +3336,9 @@ static int fast_http_ts_seek(AVFormatContext *av, int64_t relative_us)
  * falls in, the first minute from byte 0): a seek played up to a minute
  * before the target, a seek in the first minute the start of the file.
  * The first packet after a seek tells: far before the target, the packets
- * up to the target are dropped, up to a video keyframe at or after it. */
+ * up to the target are dropped, up to a video keyframe at or after it. The
+ * next seek needs a new request: in this answer every byte is off, and it
+ * ends before the end of the file by as much as it starts early. */
 #define FAKE_RANGE_MIN_TARGET_US (10 * AV_TIME_BASE) /* a target this far from the start is checked */
 #define FAKE_RANGE_START_US      (3 * AV_TIME_BASE)  /* a first packet this close to the start: read from byte 0 */
 #define FAKE_RANGE_SHORT_US      (10 * AV_TIME_BASE) /* a first packet this far before the target: read on to it */
@@ -3339,6 +3349,7 @@ typedef struct
     int64_t checkUs;      /* the target of the seek to check, AV_NOPTS_VALUE: none */
     int64_t skipUntilUs;  /* packets before it are dropped, AV_NOPTS_VALUE: none */
     int     skipWaitKey;  /* then also the video up to a keyframe */
+    int     shifted;      /* the answer the input reads starts before its range */
 } FakeRange_t;
 
 static FakeRange_t fakeRange;
@@ -3347,6 +3358,7 @@ static void fake_range_reset(FakeRange_t *f)
 {
     f->checkUs = f->skipUntilUs = AV_NOPTS_VALUE;
     f->skipWaitKey = 0;
+    f->shifted = 0;
 }
 
 /* a progressive http(s) input: not HLS or DASH, which seek by segments */
@@ -3356,12 +3368,16 @@ static int fake_range_input(const AVFormatContext *av)
            strcmp(av->iformat->name, "hls") && strcmp(av->iformat->name, "dash");
 }
 
-/* a seek of the first context to target_us: its first packet is checked */
-static void fake_range_seek(FakeRange_t *f, int64_t target_us, int checked_input)
+/* A seek of the first context to target_us: its first packet is checked.
+ * Returns 1 when the seek needs a new request. */
+static int fake_range_seek(FakeRange_t *f, int64_t target_us, int checked_input)
 {
+    int shifted = f->shifted;
+
     fake_range_reset(f);
     if (checked_input && target_us >= FAKE_RANGE_MIN_TARGET_US)
         f->checkUs = target_us;
+    return shifted;
 }
 
 /* A packet of the first context at t_us (AV_NOPTS_VALUE: no time): 0 keep
@@ -3386,6 +3402,7 @@ static int fake_range_packet(FakeRange_t *f, int64_t t_us,
                        f->checkUs, t_us, fromStart ? " from byte 0" : "");
             f->skipUntilUs = f->checkUs;
             f->skipWaitKey = 1;
+            f->shifted = !fromStart; /* read again from byte 0 it is right */
         }
         f->checkUs = AV_NOPTS_VALUE;
         if (fromStart)
@@ -4624,6 +4641,7 @@ static void FFMPEGThread(Context_t *context)
                     if(NULL != avContextTab[i])
                     {
                         int64_t target_us = relative_us;
+                        int new_request = 0;
                         if (i == 1)
                         {
                             prev_seek_time_sec = seek_target_seconds;
@@ -4635,11 +4653,11 @@ static void FFMPEGThread(Context_t *context)
                         if (i == 0)
                         {
                             /* a server that sends data before the range: see fake_range_packet() */
-                            fake_range_seek(&fakeRange, relative_us,
-                                            !zero_seek && !use_custom_io[0] && fake_range_input(avContextTab[0]));
+                            new_request = fake_range_seek(&fakeRange, relative_us,
+                                                          !zero_seek && !use_custom_io[0] && fake_range_input(avContextTab[0]));
                         }
                         if (!(zero_seek && !use_custom_io[i] && avContextTab[i]->duration <= 0) &&
-                            (zero_seek || seek_after || fast_http_ts_seek(avContextTab[i], relative_us) < 0))
+                            (zero_seek || seek_after || fast_http_ts_seek(avContextTab[i], relative_us, new_request) < 0))
                         {
                             /* ga: the first keyframe at or after the target (the
                              * decoder of the box shows what it gets, from the
