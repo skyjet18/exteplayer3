@@ -69,10 +69,11 @@ static int videofd 	= -1;
 static int audiofd 	= -1;
 
 /*
- * What LinuxDvbStop() still has to do for a device: stop the decoder, which
- * runs (or is held) since the open or its last PLAY, and give the source back
- * to the demux, which the open set to memory. A playback stopped with "q" is
- * stopped by OUTPUT_STOP and then closed by OUTPUT_CLOSE, and the close called
+ * What is still to do for a device: LinuxDvbStop() stops the decoder, which
+ * runs (or is held) since the open or its last PLAY, and LinuxDvbClose()
+ * gives the source back to the demux, which the open set to memory, see
+ * LinuxDvbVideoToDemux(). A playback stopped with "q" is stopped by
+ * OUTPUT_STOP and then closed by OUTPUT_CLOSE, and the close called
  * LinuxDvbStop() again on the stopped decoders. Some Vu+ drivers are reported
  * to crash on that second stop; now every step happens once.
  * Every PLAY sets the running flag again, every STOP clears it.
@@ -86,9 +87,9 @@ static bool videoOnMemory, audioOnMemory;
  * starts that decoder again: no PLAY, CONTINUE, clear restart or switch. The
  * FFMPEG thread can still be inside a packet when the stop comes from the
  * command thread, e.g. in the restart of the video output after a long gap
- * (OUTPUT_SWITCH): its VIDEO_PLAY right after VIDEO_SELECT_SOURCE demux
- * crashed the Vu+ Solo SE driver, which kept its lock, and enigma2 hung in
- * the stop of the service. Read under LinuxDVBmutex.
+ * (OUTPUT_SWITCH): its VIDEO_PLAY after the stop, which gave the source back
+ * to the demux as well then, crashed the Vu+ Solo SE driver, which kept its
+ * lock, and enigma2 hung in the stop of the service. Read under LinuxDVBmutex.
  */
 static bool videoStopped, audioStopped;
 
@@ -1014,6 +1015,30 @@ int LinuxDvbOpen(Context_t  *context __attribute__((unused)), char *type)
     return cERR_LINUXDVB_NO_ERROR;
 }
 
+/* Gives the source back to the demux. The driver releases the playpump of the
+ * device with it, so no thread should be in a write or a poll of the device
+ * then: right before the close, not in LinuxDvbStop(). PlaybackStop() stops
+ * the decoders first and waits for the play thread after that, which may
+ * sleep in the driver at that time, waiting for room in a full decoder. The
+ * caller owns LinuxDVBmutex, the device is open. */
+static void LinuxDvbVideoToDemux(void)
+{
+    if (videoOnMemory)
+    {
+        videoOnMemory = false;
+        ioctl(videofd, VIDEO_SELECT_SOURCE, VIDEO_SOURCE_DEMUX);
+    }
+}
+
+static void LinuxDvbAudioToDemux(void)
+{
+    if (audioOnMemory)
+    {
+        audioOnMemory = false;
+        ioctl(audiofd, AUDIO_SELECT_SOURCE, AUDIO_SOURCE_DEMUX);
+    }
+}
+
 int LinuxDvbClose(Context_t  *context, char *type)
 {
     uint8_t video = !strcmp("video", type);
@@ -1040,7 +1065,10 @@ int LinuxDvbClose(Context_t  *context, char *type)
         if (videoLeftOpen)
             linuxdvb_err("video device left open: a thread may still be in a poll of the driver\n");
         else
+        {
+            LinuxDvbVideoToDemux();
             close(videofd);
+        }
         videofd = -1;
     }
     if (audio && audiofd != -1)
@@ -1048,7 +1076,10 @@ int LinuxDvbClose(Context_t  *context, char *type)
         if (audioLeftOpen)
             linuxdvb_err("audio device left open: a thread may still be in a poll of the driver\n");
         else
+        {
+            LinuxDvbAudioToDemux();
             close(audiofd);
+        }
         audiofd = -1;
     }
 
@@ -1263,11 +1294,6 @@ static int LinuxDvbStopVideoLocked(void)
         ioctl(videofd, VIDEO_SLOWMOTION, 0);
         ioctl(videofd, VIDEO_FAST_FORWARD, 0);
     }
-    if (videoOnMemory)
-    {
-        videoOnMemory = false;
-        ioctl(videofd, VIDEO_SELECT_SOURCE, VIDEO_SOURCE_DEMUX);
-    }
     return ret;
 }
 
@@ -1295,11 +1321,6 @@ static int LinuxDvbStopAudioLocked(void)
             linuxdvb_err("AUDIO_STOP: ERROR %d, %s\n", errno, strerror(errno));
             ret = cERR_LINUXDVB_ERROR;
         }
-    }
-    if (audioOnMemory)
-    {
-        audioOnMemory = false;
-        ioctl(audiofd, AUDIO_SELECT_SOURCE, AUDIO_SOURCE_DEMUX);
     }
     eac3Restart = 0;
     eac3Settled = 0;
@@ -2593,6 +2614,8 @@ static int LinuxDvbFallbackWork(void)
         {
             found++;
             LinuxDvbStopAudioLocked();
+            if (!audioLeftOpen)
+                LinuxDvbAudioToDemux();
             if (!LinuxDvbFallbackRelease(&audiofd, audioLeftOpen))
                 skipped++;
         }
@@ -2618,6 +2641,8 @@ static int LinuxDvbFallbackWork(void)
             if (videofd != -1)
             {
                 LinuxDvbStopVideoLocked();
+                if (!videoLeftOpen)
+                    LinuxDvbVideoToDemux();
                 if (!LinuxDvbFallbackRelease(&videofd, videoLeftOpen))
                     skipped++;
             }
