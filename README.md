@@ -181,7 +181,9 @@
   ends the length of the range after where it starts. Reading on takes the
   time the network needs for the bytes in between. The answer of such a
   server ends early by as much as it started early: up to a minute of the
-  end of the input is missing after such a seek.
+  end of the input is missing after such a seek. The next seek sends a new
+  request and does not read on in that answer, as FFmpeg does for a target
+  that may be in the receive buffer of the socket.
 - Audio switching captures the presentation position before clearing decoder
   buffers or reconfiguring audio output. Internal switch seeks retain
   subsecond precision and reset discontinuity tracking after a successful VOD

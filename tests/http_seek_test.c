@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     size = avio_size(av->pb);
     expected = ts_seek_position(av->duration / 2, av->duration, size, packet_size);
     assert(expected > 0);
-    assert(fast_http_ts_seek(av, av->duration / 2) >= 0);
+    assert(fast_http_ts_seek(av, av->duration / 2, 0) >= 0);
     for (i = 0; i < 1000 && av_read_frame(av, &packet) >= 0; i++)
     {
         if (packet.pts != AV_NOPTS_VALUE)

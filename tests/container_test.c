@@ -558,8 +558,11 @@ static void fake_range_case(void)
     assert(!fake_range_packet(&f, 109 * s + s / 2, 1, 1, 1));
     assert(!fake_range_packet(&f, 110 * s, 1, 0, 0));
     /* the next seek is checked again: it lands */
-    fake_range_seek(&f, 200 * s, 1);
+    /* with a new request, the answer read so far is off */
+    assert(fake_range_seek(&f, 200 * s, 1) == 1);
     assert(!fake_range_packet(&f, 199 * s, 1, 1, 1));
+    assert(fake_range_seek(&f, 210 * s, 1) == 0);
+    assert(!fake_range_packet(&f, 209 * s, 1, 1, 1));
     /* a new seek ends the reading on of the one before */
     fake_range_seek(&f, 109 * s, 1);
     assert(fake_range_packet(&f, 60 * s, 1, 1, 1) == 1);
@@ -578,6 +581,8 @@ static void fake_range_case(void)
     assert(!fake_range_packet(&f, 38 * s + s / 2, 1, 1, 1));
     assert(!fake_range_packet(&f, 38 * s + s / 2, 1, 0, 0));
     assert(!fake_range_packet(&f, AV_NOPTS_VALUE, 1, 0, 0));
+    /* read from byte 0 the answer is right: no new request needed */
+    assert(fake_range_seek(&f, 45 * s, 1) == 0);
 
     /* audio only needs no keyframe */
     fake_range_seek(&f, 50 * s, 1);
