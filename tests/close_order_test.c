@@ -293,6 +293,7 @@ static void long_poll_leaves_the_video_device_open(void)
     start_buffered();
     wait_for_poll();
     clock_gettime(CLOCK_MONOTONIC, &start);
+    request_count = 0;
     both(OUTPUT_STOP);
     ms = ms_since(&start);
     both(OUTPUT_CLOSE);
@@ -301,6 +302,8 @@ static void long_poll_leaves_the_video_device_open(void)
     assert(in_poll && !event_fd_closed);
     assert(count(VIDEO_FD, CLOSED) == 0 && !closed_during_poll && videofd == -1);
     assert(count(AUDIO_FD, CLOSED) == 1);
+    /* nor does its source change under the poll */
+    assert(count(VIDEO_FD, VIDEO_SELECT_SOURCE) == 0 && count(AUDIO_FD, AUDIO_SELECT_SOURCE) == 1);
     usleep(1300000);
     assert(!in_poll && event_fd_closed && !polls_after_stop);
 }
@@ -363,17 +366,19 @@ static void buffering_ends_before_the_decoders_stop_on_close(void)
 }
 
 /* The buffering thread has not ended within the wait of LinuxDvbBuffClose():
- * the decoders are stopped, but neither device is closed under it, and the
- * close does not wait for it a second time. */
+ * the decoders are stopped, but neither device gets another source or is
+ * closed under it, and the close does not wait for it a second time. */
 static void buffering_thread_in_the_driver_leaves_the_devices_open(void)
 {
     buffering_close_result = -1;
     start_buffered();
+    request_count = 0;
     both(OUTPUT_STOP);
     both(OUTPUT_CLOSE);
     assert(count(-1, BUFFERING_CLOSE) == 1);
     assert(count(VIDEO_FD, VIDEO_STOP) == 1 && count(AUDIO_FD, AUDIO_STOP) == 1);
     assert(count(VIDEO_FD, CLOSED) == 0 && count(AUDIO_FD, CLOSED) == 0);
+    assert(count(VIDEO_FD, VIDEO_SELECT_SOURCE) == 0 && count(AUDIO_FD, AUDIO_SELECT_SOURCE) == 0);
     assert(videofd == -1 && audiofd == -1);
 }
 

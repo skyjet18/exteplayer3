@@ -168,6 +168,14 @@ static int count_source(int fd, unsigned long request, int source)
     return n;
 }
 
+/* The source has not been given back to the demux yet: the play thread may
+ * still be in a write or a poll of the driver. */
+static void source_kept(void)
+{
+    assert(count_source(VIDEO_FD, VIDEO_SELECT_SOURCE, VIDEO_SOURCE_DEMUX) == 0);
+    assert(count_source(AUDIO_FD, AUDIO_SELECT_SOURCE, AUDIO_SOURCE_DEMUX) == 0);
+}
+
 /* The device is stopped once, given back to the demux once and closed after
  * that: the last requests are the source and the close. */
 static void stopped_once(int stops_before)
@@ -207,11 +215,14 @@ static void start(void)
     both(OUTPUT_PLAY);
 }
 
-/* "q": PlaybackStop() sends OUTPUT_STOP, main() OUTPUT_CLOSE after it. */
+/* "q": PlaybackStop() sends OUTPUT_STOP and waits for the play thread,
+ * main() sends OUTPUT_CLOSE after it. The source changes with the close. */
 static void stop_then_close(void)
 {
     start();
     both(OUTPUT_STOP);
+    assert(count(VIDEO_FD, VIDEO_STOP) == 1 && count(AUDIO_FD, AUDIO_STOP) == 1);
+    source_kept();
     both(OUTPUT_CLOSE);
     stopped_once(0);
 }
@@ -279,7 +290,7 @@ static void stop_after_video_switch(void)
 }
 
 /* A DASH switch that fails after AUDIO_STOP leaves the decoder stopped:
- * the stop gives the source back without a second AUDIO_STOP. */
+ * the close gives the source back without a second AUDIO_STOP. */
 static void failed_dash_switch(void)
 {
     playback.isDash = 1;
