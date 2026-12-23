@@ -506,8 +506,9 @@ static void latm_codec_case(void)
     avformat_free_context(av);
 }
 
-/* The two "Will reconnect" lines of libavformat/http.c (open and read) become
- * a reconnect message; other lines and lines below the warning level do not. */
+/* The two "Will reconnect" lines of libavformat/http.c (open and read; "Will
+ * retry" since FFmpeg 9.1 when the connection was kept open) become a reconnect
+ * message; other lines and lines below the warning level do not. */
 static void reconnect_message_case(void)
 {
     int before = notifications;
@@ -524,7 +525,13 @@ static void reconnect_message_case(void)
     ffmpeg_log_note(AV_LOG_ERROR, "[http @ 0x55aa] Failed to reconnect at 4096.\n");
     ffmpeg_log_note(AV_LOG_VERBOSE, "[http @ 0x55aa] Will reconnect at 7 in 1 second(s).\n");
     ffmpeg_log_note(AV_LOG_WARNING, "[http @ 0x55aa] Will reconnect at soon\n");
+    ffmpeg_log_note(AV_LOG_WARNING, "[http @ 0x55aa] Will retry at soon\n");
     assert(notifications == before + 2);
+
+    ffmpeg_log_note(AV_LOG_WARNING,
+                    "[http @ 0x55aa] Will retry at 4096 in 3 second(s), error=Input/output error.\n");
+    assert(notifications == before + 3);
+    assert(!strcmp(notification, "{\"reconnect\":{\"at\":4096,\"delay\":3}}\n"));
     /* the cases after this one count their own messages from 0 */
     notifications = before;
     notification[0] = '\0';
