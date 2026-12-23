@@ -55,7 +55,7 @@ jobs:
         include:
           # with OpenSSL, so the HTTPS tests run as well
           - ffmpeg: '9'
-            branch: release/9.0-patched
+            branch: release/9.1-patched
             configure: --enable-libxml2 --enable-zlib --enable-openssl
             libs: -lxml2 -lz -lssl -lcrypto
     env:

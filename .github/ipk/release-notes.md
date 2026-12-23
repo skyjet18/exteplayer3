@@ -27,7 +27,7 @@ Prebuilt packages of exteplayer3 based on this repository. They are built with t
 
 - **Architecture**: `armv7ahf` for ARM receivers (e.g. Vu+ 4K models, Zgemma H7, Octagon SF8008), `mips32el` for MIPS receivers (e.g. Vu+ Solo2, Duo2, Uno, Ultimo), `aarch64` for the 64-bit ARM Dreambox One and Two with an OpenEmbedded image (opkg, e.g. OE-Alliance images; not for Dreambox OS). `uname -m` on the box shows `armv7l` for ARM, `mips` for MIPS and `aarch64` for 64-bit ARM.
 - The `aarch64` package is built with the Dreambox One/Two video output (DreamNextGen) and has **not been tested on a receiver yet**; reports are welcome.
-- **FFmpeg 9** (`_ffmpeg9_` in the file name): the current FFmpeg series (everything from 7.0 to 9.0): newer decoders (e.g. VVC/H.266, xHE-AAC), the fixes of HLS, DASH and the network code since 6.1, SRT streams (`srt://`, libsrt; not in the MIPS package, to keep it small), and TLS server certificates are verified by default (with the CA certificates of the image in `/etc/ssl`). The earlier prebuilt packages had FFmpeg 6.1.
+- **FFmpeg 9** (`_ffmpeg9_` in the file name): the current FFmpeg series (everything from 7.0 to 9.1): newer decoders (e.g. VVC/H.266, xHE-AAC), the fixes of HLS, DASH and the network code since 6.1, SRT streams (`srt://`, libsrt; not in the MIPS package, to keep it small), and TLS server certificates are verified by default (with the CA certificates of the image in `/etc/ssl`). The earlier prebuilt packages had FFmpeg 6.1.
 
 ## Install
 

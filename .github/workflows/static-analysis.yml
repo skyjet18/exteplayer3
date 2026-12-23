@@ -27,7 +27,7 @@ name: Static analysis
 # Actions -> Static analysis -> Run workflow: ref = a branch or commit of
 # this repository to analyse (empty = the branch the workflow runs from),
 # ffmpeg = the FFmpeg to build against: 9 (skyjet18/FFmpeg
-# release/9.0-patched), base = a branch or commit to compare with
+# release/9.1-patched), base = a branch or commit to compare with
 # (empty = no comparison). Helpers: .github/static-analysis/sa.py.
 #
 # New findings: with a base, every analyser also runs over the base commit,
@@ -132,7 +132,7 @@ jobs:
         BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
       run: |
         test "$VARIANT" = 9
-        # skyjet18/FFmpeg, branch release/9.0-patched; with OpenSSL
+        # skyjet18/FFmpeg, branch release/9.1-patched; with OpenSSL
         repo=skyjet18/FFmpeg
         commit=4ab44292c9cd5543ba9de17594c32d88f09506c7
         configure="--disable-autodetect --disable-doc --disable-ffplay --disable-debug --enable-version3 --enable-libxml2 --enable-openssl --enable-zlib"

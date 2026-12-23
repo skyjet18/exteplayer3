@@ -1,7 +1,7 @@
 name: ipk release
 
 # Builds the prebuilt packages of exteplayer3 the way the ones in ipk/ are
-# made, with FFmpeg 9 (skyjet18/FFmpeg release/9.0-patched), and attaches
+# made, with FFmpeg 9 (skyjet18/FFmpeg release/9.1-patched), and attaches
 # them to the GitHub release:
 #   exteplayer3_<version>_ffmpeg9_armv7ahf.ipk   ARMv7 hard-float
 #   exteplayer3_<version>_ffmpeg9_mips32el.ipk   MIPS
@@ -65,7 +65,7 @@ name: ipk release
 # that file, the number in the EPLAYER3_EXTENDED message of
 # main/exteplayer.c); for a release or tag made by hand, the number of the
 # tag (v187 -> 187).
-# FFmpeg: release/9.0-patched; the branch is followed by name, its current
+# FFmpeg: release/9.1-patched; the branch is followed by name, its current
 # commit is built.
 #
 # Caches: the build environment with the libraries (about 30 minutes per
@@ -299,7 +299,7 @@ jobs:
           rootfs="$rootfs${rootfs:+,}$a"
         done
         ff=9
-        branch=release/9.0-patched
+        branch=release/9.1-patched
         ffsha=$(git ls-remote "https://github.com/$FFMPEG_REPO" "refs/heads/$branch" | cut -f1)
         if [ -z "$ffsha" ]; then
           echo "::error::branch $branch not found in $FFMPEG_REPO"
