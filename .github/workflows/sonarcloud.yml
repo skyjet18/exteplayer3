@@ -122,7 +122,7 @@ jobs:
       id: ffmpeg
       run: |
         configure="--disable-autodetect --disable-doc --disable-ffplay --disable-debug --enable-libxml2 --enable-zlib --enable-openssl"
-        branch=release/9.0-patched
+        branch=release/9.1-patched
         libs="-lxml2 -lz -lssl -lcrypto"
         sha=$(git ls-remote "https://github.com/$FFMPEG_REPO" "refs/heads/$branch" | cut -f1)
         if [ -z "$sha" ]; then

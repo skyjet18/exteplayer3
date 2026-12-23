@@ -115,7 +115,7 @@ jobs:
           all) list="$armhf $mipsel $aarch64" ;;
           *) echo "::error::unknown architecture selection: $INPUT_ARCHES"; exit 1 ;;
         esac
-        branch=release/9.0-patched
+        branch=release/9.1-patched
         ffsha=$(git ls-remote "https://github.com/$FFMPEG_REPO" "refs/heads/$branch" | cut -f1)
         if [ -z "$ffsha" ]; then
           echo "::error::branch $branch not found in $FFMPEG_REPO"

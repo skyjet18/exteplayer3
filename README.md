@@ -39,7 +39,7 @@
       <a href="https://github.com/skyjet18/exteplayer3/tags"><img alt="Latest version" src="https://img.shields.io/github/v/tag/skyjet18/exteplayer3?filter=v*&label=Latest%20version&color=darkviolet"></a>
       <a href="https://github.com/skyjet18/exteplayer3/releases/latest"><img alt="Release date" src="https://img.shields.io/github/release-date/skyjet18/exteplayer3?label=From&color=darkviolet"></a>
       <a href="https://github.com/skyjet18/exteplayer3/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/skyjet18/exteplayer3/total.svg?label=Downloads"></a>
-      <a href="https://github.com/skyjet18/FFmpeg"><img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-9.0%20(packages)%20%7C%206.1%20(builds)-darkgreen.svg"></a>
+      <a href="https://github.com/skyjet18/FFmpeg"><img alt="FFmpeg" src="https://img.shields.io/badge/FFmpeg-9.1%20(packages)%20%7C%206.1%20(builds)-darkgreen.svg"></a>
     </td>
   </tr>
   <tr>
@@ -549,7 +549,7 @@ added up to a second to every start.
 
 These backports target the patched FFmpeg trees of
 [skyjet18/FFmpeg](https://github.com/skyjet18/FFmpeg) (`release/6.1-patched`
-and `release/9.0-patched`), not an unmodified system FFmpeg. The commit IDs
+and `release/9.1-patched`), not an unmodified system FFmpeg. The commit IDs
 below name the logical commits of the tree the backports were made in; they
 are not commit IDs of these published branches:
 
@@ -975,9 +975,9 @@ names the forms), `-5`/`-6`/`-7` and `-f` hand them to FFmpeg unchanged. KIDs in
 - `--key <kid>:<key>` (repeatable) preloads keys. They go
   to FFmpeg as `decryption_keys` (mov), `cenc_decryption_keys` (DASH) and
   `seg_format_options=decryption_keys=...` (HLS), which the patched FFmpeg
-  6.1 and 9.0 trees have. Nothing is asked. With `release/6.1-patched` MP4
+  6.1 and 9.x trees have. Nothing is asked. With `release/6.1-patched` MP4
   plays, but its DASH demuxer reads almost nothing of an encrypted
-  SegmentTimeline stream even with the keys; DASH needs the 9.0 series.
+  SegmentTimeline stream even with the keys; DASH needs the 9.x series.
 - `--key-request` lets FFmpeg ask for a KID it meets while playing and that
   has no key yet (FFmpeg with the mov option `decryption_key_url`;
   `"drmkey"` in `EPLAYER3_EXTENDED` is then 3, otherwise 1). The player
