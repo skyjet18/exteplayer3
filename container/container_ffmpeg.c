@@ -664,7 +664,8 @@ static void ffmpeg_log_note_text(char *out, size_t size, const char *in)
 
 /* libavformat's http protocol is about to open its connection again (option
  * reconnect, and in the live TS mode reconnect_at_eof / reconnect_streamed):
- * "Will reconnect at <offset> in <n> second(s)[, error=<text>]." becomes
+ * "Will reconnect at <offset> in <n> second(s)[, error=<text>]." (FFmpeg 9.1
+ * writes "Will retry at" for a connection that was kept open) becomes
  * {"reconnect":{"at":<offset>,"delay":<n>}} on stderr. Front ends see it
  * without a debug level; a stream that is not seekable and starts again at
  * byte 0 cannot be told from one that plays on by its PTS alone. */
@@ -674,7 +675,12 @@ static int ffmpeg_log_reconnect(const char *line)
     unsigned long long at;
     int delay;
 
-    if (!text || sscanf(text + 18, "%llu in %d", &at, &delay) != 2)
+    if (!text)
+        text = strstr(line, "Will retry at ");
+    if (!text)
+        return 0;
+    text = strstr(text, " at ") + 4;
+    if (sscanf(text, "%llu in %d", &at, &delay) != 2)
         return 0;
     E2iSendMsg("{\"reconnect\":{\"at\":%llu,\"delay\":%d}}\n", at, delay);
     return 1;

@@ -664,7 +664,8 @@ source, nor a stop by `q`.
 HTTP(S) inputs are opened with FFmpeg's `reconnect` option, in the `-v` live
 TS mode also with `reconnect_at_eof` and `reconnect_streamed`. Each time
 FFmpeg's http input opens its connection again (its warning
-`Will reconnect at <offset> in <n> second(s)`), the player sends
+`Will reconnect at <offset> in <n> second(s)`, with `retry` in place of
+`reconnect` for a connection that was kept open), the player sends
 `{"reconnect":{"at":<offset>,"delay":<n>}}`, without any debug level, so a
 front end can see it: a server that ignores the byte range starts a
 stream that is not seekable again at byte 0, and the position alone does not
