@@ -321,15 +321,15 @@ static void position_within_the_written_data(Context_t *context, ManagerHandler_
     assert(reported_position(context, TICKS(3700)) == TICKS(3602.04));
     assert(reported_position(context, TICKS(3602.5)) == TICKS(3602.5));
     /* the clock of the earlier playback far before the data: the first PTS
-     * written (see video_pts_test.c for the end of that), and a clear keeps
-     * the earlier-playback value as before */
+     * written (see video_pts_test.c for the end of that), also after a
+     * clear before the decoder showed the data */
     request_count = 0;
     assert(!Command(context, OUTPUT_PLAY, "audio"));
     written(context, "audio", TICKS(50), TICKS(52));
     assert(reported_position(context, TICKS(20)) == TICKS(50));
     cleared(context, "audio");
     written(context, "audio", TICKS(10), TICKS(12));
-    assert(reported_position(context, TICKS(40)) == TICKS(40));
+    assert(reported_position(context, TICKS(40)) == TICKS(10));
     /* video: the video data bounds the position of the video decoder */
     videofd = 2;
     managers->video = managers->audio;

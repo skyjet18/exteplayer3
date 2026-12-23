@@ -208,7 +208,7 @@ typedef struct
     bool restarting;            /* restarted, not seen within the new data yet */
     bool have_min;              /* min holds a PTS written since the restart */
     bool have_reported;
-    bool started;               /* reset by OUTPUT_PLAY, not by a clear */
+    bool started;               /* since OUTPUT_PLAY; a clear ends it once the decoder was inside */
     bool have_first;
     unsigned long long max;     /* highest PTS written, 33 bit */
     unsigned long long latch;
@@ -300,6 +300,29 @@ static void PosBoundStart(const char *type)
         PosBound_t *bound = PosBoundOf(type, i);
         if (bound)
             bound->started = true;
+    }
+    pthread_mutex_unlock(&posBoundMutex);
+}
+
+/* A clear (a seek). When the decoder was not seen within the data since the
+ * start, it still answers what the previous playback left: the clear does
+ * not end what PosBoundStart() began. An audio track switch right after the
+ * start (-t) seeks before anything is shown, and the position of the
+ * previous playback was reported until data was written again. */
+static void PosBoundClear(const char *type)
+{
+    int i;
+
+    pthread_mutex_lock(&posBoundMutex);
+    for (i = 0; i < 2; i++)
+    {
+        PosBound_t *bound = PosBoundOf(type, i);
+        if (bound)
+        {
+            bool started = bound->started && !bound->inside;
+            memset(bound, 0, sizeof(*bound));
+            bound->started = started;
+        }
     }
     pthread_mutex_unlock(&posBoundMutex);
 }
@@ -3093,7 +3116,7 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         reset(context, (char*)argument);
         ret = LinuxDvbClear(context, (char*)argument);
         reset(context, (char*)argument);
-        PosBoundReset((char*)argument);
+        PosBoundClear((char*)argument);
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
         break;

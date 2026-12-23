@@ -245,6 +245,22 @@ int main(void)
     assert(position(cERR_LINUXDVB_NO_ERROR) == 9000);
     video_pts = 18000;
     assert(position(cERR_LINUXDVB_NO_ERROR) == 18000);
+    /* a clear before the decoder showed anything (an audio track switch
+     * right after the start seeks): still the value of the earlier playback,
+     * before and after the first write */
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    video_pts = 1197000;
+    write_video(0);
+    assert(!Command(&context, OUTPUT_CLEAR, "video"));
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 0);
+    for (pts = 0; pts <= 1800000; pts += 3600)
+        write_video(pts);
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 0);
+    video_pts = 9000;
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 9000);
+    /* a clear after that: the decoder value is of this playback */
+    assert(!Command(&context, OUTPUT_CLEAR, "video"));
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 9000);
     /* an earlier playback 90 minutes in, past the stall limit */
     assert(!Command(&context, OUTPUT_PLAY, "video"));
     video_pts = 5400ULL * 90000;
