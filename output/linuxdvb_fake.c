@@ -219,9 +219,14 @@ static void VideoClockWrite(int64_t pts)
         int64_t now = AudioClockNowUs();
         if (videoClockClears != clears)
             break;
-        if (videoClockBase == INVALID_PTS_VALUE)
+        /* A jump of the PTS without a clear: a packet of the old position that
+         * went out right after the clear of a seek. The new data plays from
+         * its own first PTS then, as on a receiver. */
+        if (videoClockBase == INVALID_PTS_VALUE ||
+            pts < videoClockMax - 90000 || pts > videoClockMax + 90000)
         {
             videoClockBase = pts;
+            videoClockMax = INVALID_PTS_VALUE;
             videoClockStartUs = now;
         }
         int64_t ahead = pts - (videoClockBase + (now - videoClockStartUs) * 9 / 100);
