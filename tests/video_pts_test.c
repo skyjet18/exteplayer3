@@ -15,6 +15,8 @@
 #endif
 /* the stale decoder value after a start is replaced this long, see PosBoundApply() */
 #define POS_BOUND_START_MS 300
+/* how long a decoder that hangs in VIDEO_GET_PTS is not asked again */
+#define VIDEO_CLOCK_PAUSE_MS 400
 #define ioctl test_ioctl
 #define poll test_poll
 #define fopen test_fopen
@@ -35,6 +37,7 @@ enum { VIDEO_FD = 3, AUDIO_FD = 4 };
 
 static unsigned long long video_pts, audio_pts;
 static int video_fails, audio_fails, audio_requests;
+static volatile int video_requests, video_takes_ms;
 
 int test_ioctl(int fd, unsigned long request, ...)
 {
@@ -46,6 +49,9 @@ int test_ioctl(int fd, unsigned long request, ...)
     if (request == VIDEO_GET_PTS)
     {
         assert(fd == VIDEO_FD);
+        __atomic_add_fetch(&video_requests, 1, __ATOMIC_SEQ_CST);
+        if (video_takes_ms)
+            usleep(video_takes_ms * 1000);
         errno = EINVAL;
         if (video_fails)
             return -1;
@@ -131,6 +137,110 @@ static void write_video(unsigned long long pts)
     AudioVideoOut_t out = {.data = data, .len = sizeof(data), .pts = pts, .type = "video",
                            .width = 1280, .height = 720};
     assert(!LinuxDvbOutput.Write(&context, &out));
+}
+
+static void write_audio(unsigned long long pts)
+{
+    uint8_t data[8] = {0};
+    AudioVideoOut_t out = {.data = data, .len = sizeof(data), .pts = pts, .type = "audio"};
+    assert(!LinuxDvbOutput.Write(&context, &out));
+}
+
+static long elapsed_ms(const struct timespec *since)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - since->tv_sec) * 1000 + (now.tv_nsec - since->tv_nsec) / 1000000;
+}
+
+static void *ask_position(void *arg)
+{
+    unsigned long long pts;
+    Command(&context, OUTPUT_PTS, &pts);
+    return arg;
+}
+
+/* A driver that hangs in VIDEO_GET_PTS until the first picture, and the
+ * requests of the lead limit for every packet (LinuxDvbDiag()). */
+static void slow_clock(void)
+{
+    LinuxDvbDiag_t diag;
+    struct timespec start;
+    pthread_t thread;
+    int i;
+
+    /* no data, no request, and no clock */
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    assert(!Command(&context, OUTPUT_PLAY, "audio"));
+    video_fails = audio_fails = 0;
+    video_pts = audio_pts = 4500;
+    video_requests = audio_requests = 0;
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == -1 && diag.audioPts == -1 && !video_requests && !audio_requests);
+    write_audio(90000);
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == -1 && diag.audioPts == 4500 && !video_requests && audio_requests == 1);
+    write_video(90000);
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == 4500 && video_requests >= 1);
+    /* a clear takes the data away */
+    assert(!Command(&context, OUTPUT_CLEAR, "video"));
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == -1 && diag.audioPts == -1);
+
+    /* a driver that answers 0 at once is asked every time */
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    write_video(90000);
+    video_pts = 0;
+    video_requests = 0;
+    for (i = 0; i < 20; i++)
+        LinuxDvbDiag(&diag);
+    assert(video_requests == 20 && diag.videoPts == 0);
+
+    /* one that hangs before it: once, then not for VIDEO_CLOCK_PAUSE_MS */
+    video_takes_ms = 150;
+    video_requests = 0;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (i = 0; i < 20; i++)
+        LinuxDvbDiag(&diag);
+    assert(video_requests == 1 && diag.videoPts == 0 && elapsed_ms(&start) < 350);
+    /* asked again after it, the position is there at once then */
+    usleep((VIDEO_CLOCK_PAUSE_MS + 50) * 1000);
+    video_takes_ms = 0;
+    video_pts = 91800;
+    for (i = 0; i < 5; i++)
+        LinuxDvbDiag(&diag);
+    assert(video_requests == 6 && diag.videoPts == 91800);
+    /* a slow answer with a position is no reason not to ask */
+    video_takes_ms = 150;
+    video_requests = 0;
+    LinuxDvbDiag(&diag);
+    LinuxDvbDiag(&diag);
+    assert(video_requests == 2 && diag.videoPts == 91800);
+
+    /* a new start: a thread hangs in the request, the other one goes on */
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    video_pts = 0;
+    video_takes_ms = 600;
+    video_requests = 0;
+    /* before the first write: only the thread of the front end asks */
+    assert(!pthread_create(&thread, NULL, ask_position, NULL));
+    while (!video_requests)
+        usleep(1000);
+    usleep(150000);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    videoPtsWritten = 1;
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == 0 && video_requests == 1 && elapsed_ms(&start) < 100);
+    assert(!pthread_join(thread, NULL));
+
+    /* the pause does not outlast a new start */
+    video_takes_ms = 0;
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    write_video(90000);
+    video_pts = 90000;
+    LinuxDvbDiag(&diag);
+    assert(diag.videoPts == 90000);
 }
 
 static unsigned long long position(int expected_ret)
@@ -316,6 +426,8 @@ int main(void)
         }
         assert(last >= keyframe);
     }
+
+    slow_clock();
 
     printf("video PTS tests passed\n");
     return 0;
