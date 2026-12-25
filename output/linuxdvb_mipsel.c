@@ -155,6 +155,8 @@ bool isBufferedOutput = false;
 /* Set once video with a PTS other than 0 went to the decoder since the last
  * play, stop, flush or clear: from then on a VIDEO_GET_PTS of 0 is no position. */
 static volatile int videoPtsWritten;
+/* The same for the audio decoder, for LinuxDvbDiag(). */
+static volatile int audioDataWritten;
 
 /* The position of a decoder that has run out of data. Vu+ decoders keep
  * counting VIDEO_GET_PTS / AUDIO_GET_PTS with their clock after the last
@@ -546,6 +548,75 @@ int LinuxDvbStop(Context_t  *context, char * type);
 
 static int applied_avsync = -1;
 static int timing_after_switch;
+
+static uint32_t DiagNowMs(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint32_t)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+/* VIDEO_GET_PTS, for the requests that come for every packet and every
+ * position. The driver of the GigaBlue UHD Quad 4K Pro is reported (OpenViX)
+ * to wait in it for the first picture, for seconds, and then answers 0: asked
+ * for every packet, the data of that picture reached the decoder late. So
+ * after an answer of 0 that took VIDEO_CLOCK_SLOW_MS the decoder is not asked
+ * again for VIDEO_CLOCK_PAUSE_MS, and while a request hangs like that before
+ * the decoder has shown a picture, no other thread joins it: 0 is the answer
+ * then, as the one of the driver. A driver that answers at once is asked
+ * every time. */
+#define VIDEO_CLOCK_SLOW_MS   100
+#ifndef VIDEO_CLOCK_PAUSE_MS
+#define VIDEO_CLOCK_PAUSE_MS 1000
+#endif
+static uint32_t videoClockAsking; /* ms | 1 when the running request began, 0 none */
+static uint32_t videoClockSlow;   /* ms | 1 of the last slow answer of 0, 0 none */
+static int videoClockSeen;        /* answered other than 0 since the start */
+
+static void LinuxDvbVideoClockStart(void)
+{
+    __atomic_store_n(&videoClockSlow, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&videoClockSeen, 0, __ATOMIC_SEQ_CST);
+}
+
+static int LinuxDvbVideoClock(unsigned long long int *pts)
+{
+    uint32_t now = DiagNowMs(), none = 0;
+    uint32_t slow = __atomic_load_n(&videoClockSlow, __ATOMIC_SEQ_CST);
+    uint32_t asking = __atomic_load_n(&videoClockAsking, __ATOMIC_SEQ_CST);
+    bool mine;
+    int ret, error;
+
+    /* signed: another thread can have stored a later time meanwhile */
+    if ((slow && (int32_t)(now - slow) < VIDEO_CLOCK_PAUSE_MS) ||
+        (asking && !__atomic_load_n(&videoClockSeen, __ATOMIC_SEQ_CST) &&
+         (int32_t)(now - asking) >= VIDEO_CLOCK_SLOW_MS))
+    {
+        *pts = 0;
+        return 0;
+    }
+    mine = __atomic_compare_exchange_n(&videoClockAsking, &none, now | 1, false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    ret = ioctl(videofd, VIDEO_GET_PTS, (void*)pts);
+    error = errno;
+    if (mine)
+        __atomic_store_n(&videoClockAsking, 0, __ATOMIC_SEQ_CST);
+    if (ret == 0 && *pts != 0)
+    {
+        __atomic_store_n(&videoClockSeen, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&videoClockSlow, 0, __ATOMIC_SEQ_CST);
+    }
+    else if (ret == 0 && DiagNowMs() - now >= VIDEO_CLOCK_SLOW_MS)
+    {
+        if (!slow)
+            linuxdvb_printf(10, "VIDEO_GET_PTS took %u ms without a position, asked every %d ms\n",
+                            DiagNowMs() - now, VIDEO_CLOCK_PAUSE_MS);
+        __atomic_store_n(&videoClockSlow, DiagNowMs() | 1, __ATOMIC_SEQ_CST);
+    }
+    errno = error;
+    return ret;
+}
 
 static void LinuxDvbTiming(const char *phase)
 {
@@ -1759,7 +1830,7 @@ int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long 
     linuxdvb_printf(50, "\n");
 
     // GET_PTS is immutable call, so it can be done in parallel to other requests
-    if (videofd > -1 && !ioctl(videofd, VIDEO_GET_PTS, (void*)&current))
+    if (videofd > -1 && !LinuxDvbVideoClock(&current))
     {
         ret = cERR_LINUXDVB_NO_ERROR;
         /* front ends ask for the position all the time, also when no more data is written */
@@ -2222,7 +2293,7 @@ static bool LinuxDvbUpdateVideoInfo(bool event, const unsigned long long *knownP
     {
         pts = *knownPts;
     }
-    else if (ioctl(videofd, VIDEO_GET_PTS, (void*)&pts) == -1)
+    else if (LinuxDvbVideoClock(&pts) == -1)
     {
         linuxdvb_printf(10, "video info: VIDEO_GET_PTS: %s\n", strerror(errno));
         if (event)
@@ -2827,14 +2898,6 @@ static volatile int32_t diagWriteDev;
 static volatile uint32_t diagWriteStartMs;
 static volatile uint32_t diagWriteTotalMs[3];
 
-static uint32_t DiagNowMs(void)
-{
-    struct timespec now;
-
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint32_t)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
-}
-
 static void DiagWriteBegin(int dev)
 {
     diagWriteStartMs = DiagNowMs();
@@ -2855,10 +2918,13 @@ void LinuxDvbDiag(LinuxDvbDiag_t *diag)
     unsigned long long int pts;
 
     diag->videoPts = diag->audioPts = -1;
-    /* the raw decoder clocks, without the bounds of LinuxDvbPts() */
-    if (videofd >= 0 && !ioctl(videofd, VIDEO_GET_PTS, (void*)&pts))
+    /* the raw decoder clocks, without the bounds of LinuxDvbPts(). Asked for
+     * every packet (lead_limit.c), so only once the decoder has got data: one
+     * without data has no clock, and a driver can write an error line to the
+     * kernel log for each such request. */
+    if (videofd >= 0 && videoPtsWritten && !LinuxDvbVideoClock(&pts))
         diag->videoPts = (int64_t)pts;
-    if (audiofd >= 0 && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&pts))
+    if (audiofd >= 0 && audioDataWritten && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&pts))
         diag->audioPts = (int64_t)pts;
     diag->writeDev = __atomic_load_n(&diagWriteDev, __ATOMIC_ACQUIRE);
     diag->writeMs = diag->writeDev ? (int64_t)(uint32_t)(DiagNowMs() - diagWriteStartMs) : 0;
@@ -3038,6 +3104,10 @@ static int Write(void  *_context, void *_out)
             if (res >= 0)
             {
                 PosBoundWritten(&audioPosBound, out->pts);
+                if (res > 0)
+                {
+                    audioDataWritten = 1;
+                }
             }
 
             if (res >= 0 && AUDIOTYPE_AC3_PLUS == writer->caps->dvbStreamType)
@@ -3115,12 +3185,16 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         PosBoundReset((char*)argument);
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
+        audioDataWritten = 0;
         break;
     }
     case OUTPUT_PLAY: {	// 4
         PosBoundStart((char*)argument);
+        if (!strcmp("video", (char*)argument))
+            LinuxDvbVideoClockStart();
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
+        audioDataWritten = 0;
         ret = LinuxDvbPlay(context, (char*)argument);
         if (!strcmp("video", (char*)argument))
             LinuxDvbEventThreadPause(false);
@@ -3134,6 +3208,7 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         PosBoundReset((char*)argument);
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
+        audioDataWritten = 0;
         break;
     }
     case OUTPUT_FLUSH: {
@@ -3142,6 +3217,7 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         PosBoundReset((char*)argument);
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
+        audioDataWritten = 0;
         break;
     }
     case OUTPUT_PAUSE: {
@@ -3167,6 +3243,7 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         PosBoundClear((char*)argument);
         sCURRENT_PTS = 0;
         videoPtsWritten = 0;
+        audioDataWritten = 0;
         break;
     }
     case OUTPUT_PTS: {
