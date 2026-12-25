@@ -1114,7 +1114,30 @@ int LinuxDvbClose(Context_t  *context, char *type)
  * carries none (H.264 without VUI timing, MPEG-4 part 2, some VC-1) and report
  * it to the front end. Written before VIDEO_SET_STREAMTYPE with the frame rate
  * of the container, the nearest the driver accepts, as gstdvbvideosink and
- * libstbplayer do; a box without the node is left alone. */
+ * libstbplayer do; a box without the node is left alone. The value found there
+ * is written back when the decoder stops, as gstdvbvideosink does: a channel
+ * or a film without a frame rate that comes next would get the one of this
+ * playback. */
+#define FALLBACK_FRAMERATE "/proc/stb/vmpeg/0/fallback_framerate"
+static char savedFallbackFramerate[16]; /* empty: nothing to write back */
+
+/* The caller owns LinuxDVBmutex. */
+static void LinuxDvbRestoreFallbackFramerate(void)
+{
+    FILE *f;
+
+    if (!savedFallbackFramerate[0])
+        return;
+    f = fopen(FALLBACK_FRAMERATE, "w");
+    if (f != NULL)
+    {
+        fputs(savedFallbackFramerate, f);
+        fclose(f);
+        linuxdvb_printf(10, "fallback_framerate back to %s\n", savedFallbackFramerate);
+    }
+    savedFallbackFramerate[0] = '\0';
+}
+
 static void LinuxDvbSetFallbackFramerate(Context_t *context)
 {
     static const uint32_t rates[] = {23976, 24000, 25000, 29970, 30000, 50000, 59940, 60000};
@@ -1134,14 +1157,37 @@ static void LinuxDvbSetFallbackFramerate(Context_t *context)
         if (diff < bestDiff)
             best = rates[i];
     }
-    f = fopen("/proc/stb/vmpeg/0/fallback_framerate", "w");
+    getLinuxDVBMutex();
+    if (videoStopped)
+    {
+        /* this start is ignored, nothing would write the value back */
+        releaseLinuxDVBMutex();
+        return;
+    }
+    if (!savedFallbackFramerate[0])
+    {
+        char found[sizeof(savedFallbackFramerate)] = "";
+
+        f = fopen(FALLBACK_FRAMERATE, "r");
+        if (f != NULL)
+        {
+            if (fgets(found, sizeof(found), f) != NULL)
+                found[strcspn(found, "\r\n")] = '\0';
+            fclose(f);
+        }
+        strcpy(savedFallbackFramerate, found);
+    }
+    f = fopen(FALLBACK_FRAMERATE, "w");
     if (f == NULL)
     {
         linuxdvb_printf(20, "no fallback_framerate: %s\n", strerror(errno));
+        savedFallbackFramerate[0] = '\0';
+        releaseLinuxDVBMutex();
         return;
     }
     fprintf(f, "%u", best);
     fclose(f);
+    releaseLinuxDVBMutex();
     linuxdvb_printf(10, "fallback_framerate %u for %u\n", best, track->frame_rate);
 }
 
@@ -1317,6 +1363,8 @@ static int LinuxDvbStopVideoLocked(void)
         ioctl(videofd, VIDEO_SLOWMOTION, 0);
         ioctl(videofd, VIDEO_FAST_FORWARD, 0);
     }
+    /* also after a start that failed */
+    LinuxDvbRestoreFallbackFramerate();
     return ret;
 }
 
