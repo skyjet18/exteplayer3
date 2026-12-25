@@ -21,12 +21,14 @@ FILE *test_fopen(const char *path, const char *mode);
 
 /* /proc/stb/vmpeg/0/fallback_framerate at the start of the video decoder:
  * the frame rate of the track (in 1/1000 frames per second) rounded to the
- * nearest one the driver accepts, written before VIDEO_SET_STREAMTYPE.
+ * nearest one the driver accepts, written before VIDEO_SET_STREAMTYPE. The
+ * stop writes back what was there before the first start.
  * The node is a buffer of the test, or missing. */
 
 static int node_exists = 1;
 static char node[32];
 static FILE *node_file;
+static int streamtype_fails;
 static int node_writes, streamtype_set, written_before_streamtype;
 static Track_t track;
 static int has_track = 1;
@@ -38,6 +40,11 @@ int test_ioctl(int fd, unsigned long request, ...)
     {
         streamtype_set++;
         written_before_streamtype = node_writes;
+        if (streamtype_fails)
+        {
+            errno = EINVAL;
+            return -1;
+        }
     }
     return 0;
 }
@@ -49,12 +56,18 @@ FILE *test_fopen(const char *path, const char *mode)
         errno = ENOENT;
         return NULL;
     }
-    assert(!strcmp(mode, "w"));
     if (!node_exists)
     {
         errno = ENOENT;
         return NULL;
     }
+    if (!strcmp(mode, "r"))
+    {
+        /* fmemopen() refuses a size of 0 */
+        node_file = node[0] ? fmemopen(node, strlen(node), "r") : NULL;
+        return node_file;
+    }
+    assert(!strcmp(mode, "w"));
     node_writes++;
     memset(node, 0, sizeof(node));
     node_file = fmemopen(node, sizeof(node) - 1, "w");
@@ -114,12 +127,21 @@ static const char *start(uint32_t frame_rate)
 {
     track.frame_rate = frame_rate;
     node_writes = streamtype_set = written_before_streamtype = 0;
-    memset(node, 0, sizeof(node));
     assert(!LinuxDvbPlay(&context, "video"));
     assert(streamtype_set == 1);
     if (node_writes)
         assert(written_before_streamtype == 1);
     return node_writes ? node : "-";
+}
+
+/* stops the video decoder; returns what the node holds then */
+static const char *stop(void)
+{
+    node_writes = 0;
+    assert(!Command(&context, OUTPUT_STOP, "video"));
+    /* the step of the next open that allows a start */
+    assert(LinuxDvbOpenAllowed(&videoStopped));
+    return node;
 }
 
 int main(void)
@@ -149,6 +171,37 @@ int main(void)
     has_track = 1;
     node_exists = 0;
     assert(!strcmp(start(25000), "-"));
+
+    node_exists = 1;
+
+    /* the stop writes back what the first start found, once */
+    stop();
+    strcpy(node, "60000\n");
+    assert(!strcmp(start(25000), "25000"));
+    assert(!strcmp(start(50000), "50000"));
+    assert(!strcmp(stop(), "60000") && node_writes == 1);
+    assert(!strcmp(stop(), "60000") && node_writes == 0);
+    /* the next playback takes the value found then */
+    strcpy(node, "unknown\n");
+    assert(!strcmp(start(23976), "23976"));
+    assert(!strcmp(stop(), "unknown"));
+    /* a track without a frame rate leaves the node alone */
+    assert(!strcmp(start(0), "-"));
+    assert(!strcmp(stop(), "unknown") && node_writes == 0);
+    /* an empty node: the start goes on, nothing to write back */
+    node[0] = '\0';
+    assert(!strcmp(start(25000), "25000"));
+    assert(!strcmp(stop(), "25000") && node_writes == 0);
+    /* a start the driver refuses: written back as well */
+    strcpy(node, "60000\n");
+    streamtype_fails = 1;
+    LinuxDvbPlay(&context, "video");
+    streamtype_fails = 0;
+    assert(!strcmp(stop(), "60000"));
+    /* the stop of the forced exit */
+    assert(!strcmp(start(25000), "25000"));
+    assert(LinuxDvbFallbackStop() == LINUXDVB_FALLBACK_DONE);
+    assert(!strcmp(node, "60000"));
 
     printf("fallback frame rate tests passed\n");
     return 0;
