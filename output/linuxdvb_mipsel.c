@@ -1879,7 +1879,8 @@ int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long 
     {
         ret = cERR_LINUXDVB_NO_ERROR;
         /* front ends ask for the position all the time, also when no more data is written */
-        LinuxDvbVideoInfoPoll(context, current);
+        if (context)
+            LinuxDvbVideoInfoPoll(context, current);
         /* Some Broadcom drivers answer VIDEO_GET_PTS with 0 for the whole
          * memory-source session, or until the decoder runs again. After video
          * with a PTS was written, 0 is no position: the audio decoder's PTS is
