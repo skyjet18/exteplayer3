@@ -292,6 +292,87 @@ static void held_in_a_pause(void)
     assert(!held(0, video_clock + 20 * SECOND));
 }
 
+/* The audio switch of static DASH in a pause: the position is noted for the
+ * continue, both decoders are cleared (some clocks answer 0 then) and the
+ * stamp changes. Released by it, the next packets are held against the noted
+ * position until the continue seeks there. */
+static int64_t switch_ms, continue_ms, clock_after_switch;
+static int seeks_on_continue = 1;
+
+static void do_switch_and_continue(void)
+{
+    if (waited_ms == switch_ms)
+    {
+        playback.seekOnContinue = seeks_on_continue;
+        playback.seekOnContinuePts = video_clock;
+        video_clock = audio_clock = clock_after_switch;
+        playback.stamp = &playback;
+    }
+    else if (waited_ms == continue_ms)
+    {
+        playback.seekOnContinue = 0;
+        playback.isPaused = 0;
+        playback.stamp = &context;
+    }
+}
+
+static void switch_in_a_pause(void)
+{
+    int64_t start = video_clock;
+
+    limit("5000");
+    switch_ms = 1000;
+    continue_ms = 4000;
+    playback.isPaused = 1;
+    clocks_run = 0;
+    after_wait = do_switch_and_continue;
+    assert(held(0, start + 6 * SECOND) == 1000);
+    /* within the limit of the noted position: written */
+    assert(!raw(1, start + 4 * SECOND));
+    assert(raw(0, start + 6 * SECOND + 3600) == 3000);
+    /* the seek of the continue: a new run, nothing to compare with yet */
+    video_clock = audio_clock = start;
+    assert(!raw(0, start + SECOND));
+}
+
+static void switch_in_a_pause_clock_stays(void)
+{
+    clock_after_switch = video_clock;
+    switch_in_a_pause();
+}
+
+static void switch_in_a_pause_audio(void)
+{
+    int64_t start = audio_clock;
+
+    limit("5000");
+    switch_ms = 1000;
+    continue_ms = 4000;
+    playback.isPaused = 1;
+    clocks_run = 0;
+    after_wait = do_switch_and_continue;
+    assert(held(1, start + 6 * SECOND) == 1000);
+    assert(raw(1, start + 6 * SECOND + 3600) == 3000);
+}
+
+/* Live DASH does not seek on the continue: the new data plays from the read
+ * position, which the clock reaches only with it. Not held, as after a seek. */
+static void switch_in_a_pause_live(void)
+{
+    int64_t start = video_clock;
+
+    limit("5000");
+    switch_ms = 1000;
+    clock_after_switch = start;
+    seeks_on_continue = 0;
+    playback.isPaused = 1;
+    clocks_run = 0;
+    after_wait = do_switch_and_continue;
+    assert(held(0, start + 6 * SECOND) == 1000);
+    assert(!raw(0, start + 7 * SECOND));
+    assert(!raw(0, start + 12 * SECOND));
+}
+
 static void trick_play(void)
 {
     limit("5000");
@@ -347,6 +428,10 @@ static const struct
     {"a stop ends the wait", stop_ends_the_wait},
     {"a pause keeps the wait", pause_keeps_the_wait},
     {"held in a pause", held_in_a_pause},
+    {"an audio switch in a pause, decoder clock 0 after it", switch_in_a_pause},
+    {"an audio switch in a pause, decoder clock stays", switch_in_a_pause_clock_stays},
+    {"an audio switch in a pause, audio held", switch_in_a_pause_audio},
+    {"an audio switch in a pause, live", switch_in_a_pause_live},
     {"trick play and seeking", trick_play},
     {"one log line per hold", logged_once},
 };
