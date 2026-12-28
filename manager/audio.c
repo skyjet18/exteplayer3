@@ -98,6 +98,13 @@ static int ManagerAdd(Context_t  *context, Track_t track) {
         }
     }
 
+    for (i = 0; i < TrackCount; i++)
+        if (Tracks[i].Id < 0)
+        {
+            copyTrack(&Tracks[i], &track);
+            context->playback->isAudio = 1;
+            return cERR_AUDIO_MGR_NO_ERROR;
+        }
     if (TrackCount < TRACKWRAP) 
     {
         copyTrack(&Tracks[TrackCount], &track);
@@ -227,7 +234,7 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     {
         audio_mgr_printf(20, "%s::%s MANAGER_GET\n", FILENAME, __FUNCTION__);
 
-        if ((TrackCount > 0) && (CurrentTrack >=0))
+        if (manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
         {
             *((int*)argument) = (int)Tracks[CurrentTrack].Id;
         }
@@ -239,7 +246,7 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     }
     case MANAGER_GET_TRACK_DESC: 
     {
-        if ((TrackCount > 0) && (CurrentTrack >=0))
+        if (manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
         {
             TrackDescription_t *track =  malloc(sizeof(TrackDescription_t));
             *((TrackDescription_t**)argument) = track;
@@ -265,7 +272,7 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     {
         audio_mgr_printf(20, "%s::%s MANAGER_GET_TRACK\n", FILENAME, __FUNCTION__);
 
-        if ((TrackCount > 0) && (CurrentTrack >=0))
+        if (manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
         {
             *((Track_t**)argument) = (Track_t*) &Tracks[CurrentTrack];
         }
@@ -277,7 +284,7 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     }
     case MANAGER_GETENCODING:
     {
-        if ((TrackCount > 0) && (CurrentTrack >=0))
+        if (manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
         {
             /* a transcoded track is written as the codec it is encoded to */
             *((char**)argument) = (char *)strdup(Tracks[CurrentTrack].transcode == 1 ? "A_AC3" :
@@ -293,7 +300,7 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     }
     case MANAGER_GETNAME:
     {
-        if ((TrackCount > 0) && (CurrentTrack >=0))
+        if (manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
         {
             *((char**)argument) = (char *)strdup(Tracks[CurrentTrack].Name);
         }
@@ -306,11 +313,16 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     case MANAGER_SET:
     {
         int i;
+        if (*((int *)argument) == -1)
+        {
+            CurrentTrack = -1;
+            break;
+        }
         audio_mgr_printf(20, "%s::%s MANAGER_SET id=%d\n", FILENAME, __FUNCTION__, *((int*)argument));
 
         for (i = 0; i < TrackCount; i++)
         {
-            if (Tracks[i].Id == *((int*)argument)) 
+            if (!Tracks[i].pending && Tracks[i].Id == *((int*)argument))
             {
                 CurrentTrack = i;
                 break;
@@ -327,6 +339,19 @@ static int Command(void  *_context, ManagerCmd_t command, void * argument)
     case MANAGER_DEL:
     {
         ret = ManagerDel(context);
+        break;
+    }
+    case MANAGER_END_UPDATE:
+    {
+        int i;
+        for (i = 0; i < TrackCount; i++)
+            if (Tracks[i].pending)
+            {
+                freeTrack(&Tracks[i]);
+                Tracks[i].Id = -1;
+            }
+        if (!manager_current_track_valid(Tracks, TrackCount, CurrentTrack))
+            CurrentTrack = -1;
         break;
     }
     case MANAGER_INIT_UPDATE:

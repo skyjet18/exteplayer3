@@ -9,6 +9,33 @@ int8_t PlaybackDieNow(int8_t value)
     return die_now;
 }
 
+bool PlaybackDieNowRegisterCallback(PlaybackDieNowCallback callback)
+{
+    (void)callback;
+    return true;
+}
+
+static void drain_queue(void)
+{
+    PlaybackHandler_t playback = {.isPlaying = 1};
+    Context_t context = {.playback = &playback};
+    struct iovec vector = {"old", 3};
+    int out[2];
+    char bytes[3];
+    assert(!pipe(out));
+    assert(!LinuxDvbBuffOpen(&context, "video", out[1], NULL));
+    assert(BufferingWriteV(out[1], &vector, 1) == 3);
+    assert(!LinuxDvbBuffDrain(&context, "video"));
+    assert(read(out[0], bytes, sizeof(bytes)) == 3 && !memcmp(bytes, "old", 3));
+    playback.isSeeking = 1;
+    assert(LinuxDvbBuffDrain(&context, "video") < 0);
+    playback.isSeeking = 0;
+    assert(!LinuxDvbBuffDrain(&context, "video"));
+    assert(!LinuxDvbBuffClose(&context));
+    close(out[0]);
+    close(out[1]);
+}
+
 static BufferingNode_t *node(OutputType_t type)
 {
     BufferingNode_t *result = calloc(1, sizeof(*result) + 4);
@@ -55,6 +82,18 @@ int main(void)
     bufferingQueueHead = bufferingQueueTail = NULL;
     bufferingDataSize = 0;
     assert(!LinuxDvbBuffFlushAudio(&context));
+    playback.isPaused = 1;
+    bufferingQueueHead = node(OUTPUT_AUDIO);
+    bufferingQueueTail = bufferingQueueHead->next = node(OUTPUT_VIDEO);
+    bufferingDataSize = 2 * (sizeof(BufferingNode_t) + 4);
+    assert(!LinuxDvbBuffDrain(&context, "video"));
+    assert(bufferingQueueHead && bufferingQueueHead->dataType == OUTPUT_AUDIO &&
+           !bufferingQueueHead->next && bufferingQueueTail == bufferingQueueHead);
+    assert(bufferingDataSize == sizeof(BufferingNode_t) + 4);
+    free(bufferingQueueHead);
+    bufferingQueueHead = bufferingQueueTail = NULL;
+    bufferingDataSize = 0;
+    playback.isPaused = 0;
     /* -b, the audio device could not be opened: the audio writes come with
      * fd -1, the value kept for a device the buffering was not given.
      * Nothing is queued for it. */
@@ -86,5 +125,6 @@ int main(void)
     pthread_mutex_destroy(&bufferingMtx);
     pthread_cond_destroy(&bufferingDataConsumedCond);
     pthread_cond_destroy(&bufferingWriteFinishedCond);
+    drain_queue();
     return 0;
 }

@@ -841,6 +841,8 @@ static int32_t PlaybackSwitchAudio(Context_t  *context, int32_t *track)
             curtrackid == *track)
         {
             playback_printf(10, "track %d plays already\n", *track);
+            if (context->playback->isDash)
+                container_ffmpeg_audio_preference(*track);
             return cERR_PLAYBACK_NO_ERROR;
         }
 

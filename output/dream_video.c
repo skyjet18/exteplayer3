@@ -950,6 +950,7 @@ static int DreamVideoCommand(void *_context, OutputCmd_t cmd, void *arg)
     case OUTPUT_CLOSE:   return DreamVideoClose(context, (char *)arg);
     case OUTPUT_PLAY:    return DreamVideoPlay(context, (char *)arg);
     case OUTPUT_STOP:    return DreamVideoStop(context, (char *)arg);
+    case OUTPUT_SUSPEND_MEDIA: return DreamVideoStop(context, (char *)arg);
     case OUTPUT_PTS:     return DreamVideoPts(context, (unsigned long long *)arg);
     case OUTPUT_FLUSH:
     case OUTPUT_CLEAR:
@@ -966,7 +967,17 @@ static int DreamVideoCommand(void *_context, OutputCmd_t cmd, void *arg)
         return cERR_DREAMVIDEO_NO_ERROR;
     case OUTPUT_PAUSE:    return DreamVideoPause((char *)arg, 1);
     case OUTPUT_CONTINUE: return DreamVideoPause((char *)arg, 0);
+    case OUTPUT_DRAIN:
+        return 0;
     case OUTPUT_SWITCH:
+        if (context->playback->isDash)
+        {
+            if (DreamVideoClose(context, arg) < 0 || DreamVideoOpen(context, arg) < 0)
+                return cERR_DREAMVIDEO_ERROR;
+            if (context->playback->isPaused)
+                return DreamVideoPause(arg, 1);
+        }
+        return 0;
     case OUTPUT_AVSYNC:
     case OUTPUT_SLOWMOTION:
     case OUTPUT_AUDIOMUTE:
