@@ -733,6 +733,15 @@ static int dash_clock_command(void *opaque, OutputCmd_t command, void *argument)
     return dash_clock_error;
 }
 
+/* as the play thread: asks until the decoders are there */
+static int dash_boundary_wait(Context_t *context, const Track_t *video, const Track_t *audio)
+{
+    int ret;
+    while ((ret = dash_output_boundary(context, video, audio)) == DASH_UPDATE_WAIT)
+        ;
+    return ret;
+}
+
 static void dash_boundary_case(void)
 {
     int before = notifications;
@@ -741,25 +750,34 @@ static void dash_boundary_case(void)
     OutputHandler_t outputs = {.video = &video, .audio = &video};
     Context_t context = {.playback = &playback, .output = &outputs};
     Track_t track = {.pts = 180000};
-    assert(!dash_output_boundary(&context, &track, NULL));
+    assert(!dash_boundary_wait(&context, &track, NULL));
     assert(dash_clock_calls == 2);
     track.pts = PTS_CLOCK_WRAP - 1000;
     dash_clock_values[0] = PTS_CLOCK_WRAP - 5501;
     dash_clock_values[1] = 2000;
     dash_clock_calls = 0;
-    assert(!dash_output_boundary(&context, &track, NULL) && dash_clock_calls == 2);
+    assert(!dash_boundary_wait(&context, &track, NULL) && dash_clock_calls == 2);
     playback.isPaused = 1;
     dash_clock_calls = 0;
-    assert(!dash_output_boundary(&context, &track, NULL) && !dash_clock_calls);
+    /* a paused decoder plays the rest after the continue, however long it takes */
+    dash_fake_clock = 1;
+    dash_fake_now = 0;
+    assert(dash_output_boundary(&context, &track, NULL) == DASH_UPDATE_WAIT && !dash_clock_calls);
+    dash_fake_now = 60000000;
+    assert(dash_output_boundary(&context, &track, NULL) == DASH_UPDATE_WAIT && !dash_clock_calls);
     playback.isPaused = 0;
+    dash_clock_values[0] = PTS_CLOCK_WRAP - 5501;
+    assert(dash_output_boundary(&context, &track, NULL) == DASH_UPDATE_WAIT && dash_clock_calls == 1);
+    assert(!dash_boundary_wait(&context, &track, NULL));
+    dash_fake_clock = 0;
     dash_clock_error = -1;
-    assert(dash_output_boundary(&context, &track, NULL) < 0);
+    assert(dash_boundary_wait(&context, &track, NULL) < 0);
     assert(strstr(notification, "decoder_clock_failed"));
     dash_clock_error = 0;
     track.pts = 180000;
     dash_fake_clock = dash_clock_progress = 1;
     dash_fake_now = dash_clock_calls = 0;
-    assert(!dash_output_boundary(&context, &track, NULL));
+    assert(!dash_boundary_wait(&context, &track, NULL));
     assert(dash_clock_calls == 7 && dash_fake_now > 10000000);
     {
         Track_t audio = {.pts = 180000};
@@ -767,27 +785,30 @@ static void dash_boundary_case(void)
         dash_fake_now = dash_clock_calls = 0;
         dash_clock_values[0] = dash_clock_values[1] = 90000;
         dash_raw_audio_pts = 175000;
-        assert(!dash_output_boundary(&context, NULL, &audio) && dash_clock_calls == 1);
+        assert(!dash_boundary_wait(&context, NULL, &audio) && dash_clock_calls == 1);
         dash_fake_now = dash_clock_calls = 0;
         dash_clock_values[0] = dash_clock_values[1] = 165000;
         dash_raw_video_pts = 165000;
-        assert(!dash_output_boundary(&context, &track, &audio));
+        assert(!dash_boundary_wait(&context, &track, &audio));
         assert(strstr(notification, "decoder_boundary_stalled"));
         dash_clock_values[0] = dash_clock_values[1] = 90000;
         dash_raw_video_pts = 90000;
         dash_fake_now = dash_clock_calls = 0;
-        assert(dash_output_boundary(&context, &track, &audio) < 0);
+        assert(dash_boundary_wait(&context, &track, &audio) < 0);
         assert(strstr(notification, "decoder_boundary_timeout"));
     }
     dash_fake_clock = 0;
     dash_raw_video_pts = dash_raw_audio_pts = -1;
     playback.isSeeking = 1;
     dash_clock_calls = 0;
+    assert(dash_output_boundary(&context, &track, NULL) == DASH_UPDATE_WAIT && !dash_clock_calls);
+    playback.isPlaying = 0;
     assert(dash_output_boundary(&context, &track, NULL) < 0 && !dash_clock_calls);
     notifications = before;
     notification[0] = '\0';
 }
 
+static uint64_t dash_position = 12 * 90000;
 static int dash_video_switches, dash_audio_switches, dash_drains, dash_rejections, dash_pts_reads;
 static int dash_transition_output(void *opaque, OutputCmd_t command, void *argument)
 {
@@ -797,7 +818,7 @@ static int dash_transition_output(void *opaque, OutputCmd_t command, void *argum
     if (command == OUTPUT_PTS)
     {
         dash_pts_reads++;
-        *(uint64_t *)argument = 12 * 90000;
+        *(uint64_t *)argument = dash_position;
         return 0;
     }
     video = !strcmp(argument, "video");
@@ -823,6 +844,159 @@ static int dash_transition_output(void *opaque, OutputCmd_t command, void *argum
     else
         dash_audio_switches++;
     return 0;
+}
+
+static AVStream *dash_timing_stream(AVFormatContext *av, enum AVCodecID codec, const char *language)
+{
+    AVStream *stream = avformat_new_stream(av, NULL);
+    assert(stream);
+    stream->id = stream->index;
+    stream->time_base = (AVRational){1, 90000};
+    stream->codecpar->codec_type = language ? AVMEDIA_TYPE_AUDIO : AVMEDIA_TYPE_VIDEO;
+    stream->codecpar->codec_id = codec;
+    if (language)
+    {
+        stream->codecpar->sample_rate = 48000;
+        av_dict_set(&stream->metadata, "language", language, 0);
+    }
+    else
+        stream->codecpar->width = stream->codecpar->height = 64;
+    av_dict_set(&stream->metadata, "dash_available", "1", 0);
+    return stream;
+}
+
+static Track_t *dash_timing_track(Context_t *context, int audio)
+{
+    Track_t *track = NULL;
+    (audio ? context->manager->audio : context->manager->video)->Command(context, MANAGER_GET_TRACK, &track);
+    assert(track);
+    return track;
+}
+
+static int dash_timing_count(Context_t *context)
+{
+    Track_t *tracks = NULL;
+    int count = 0, valid = 0, i;
+    context->manager->audio->Command(context, MANAGER_REF_LIST, &tracks);
+    context->manager->audio->Command(context, MANAGER_REF_LIST_SIZE, &count);
+    for (i = 0; i < count; i++)
+        valid += !tracks[i].pending && tracks[i].Id >= 0;
+    return valid;
+}
+
+/* The demuxer is ahead of the picture: it has read the first packet of the
+ * next period (video 10 s) while the decoders are at 4 s. */
+static void dash_timing_case(void)
+{
+    int before = notifications, changes, drains, reads;
+    AVInputFormat format = {.name = "dash"};
+    AVFormatContext *av = avformat_alloc_context();
+    PlaybackHandler_t playback = {.isPlaying = 1, .isDash = 1, .uri = "fixture"};
+    Output_t output = {.Command = dash_transition_output};
+    OutputHandler_t outputs = {.video = &output, .audio = &output};
+    Context_t context = {.playback = &playback, .output = &outputs, .manager = &ManagerHandler};
+    AVStream *video, *en, *de;
+    int id;
+    assert(av);
+    av->iformat = &format;
+    av->duration = 30 * AV_TIME_BASE;
+    avContextTab[0] = av;
+    video = dash_timing_stream(av, AV_CODEC_ID_H264, NULL);
+    en = dash_timing_stream(av, AV_CODEC_ID_EAC3, "en");
+    de = dash_timing_stream(av, AV_CODEC_ID_EAC3, "de");
+    av_dict_set(&av->metadata, "dash_catalog_generation", "1", 0);
+    getMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!update_tracks(&context, NULL, 0, -1));
+    assert(!dash_update(&context, 0, 1, &changes, NULL));
+    assert(dash_timing_track(&context, 1)->Id == en->id);
+    dash_video_switches = dash_audio_switches = 0;
+    drains = dash_drains;
+
+    /* another codec: nothing changes before the picture is there, paused or not */
+    dash_position = 4 * 90000;
+    dash_timing_track(&context, 0)->pts = dash_timing_track(&context, 1)->pts = 10 * 90000;
+    video->codecpar->width = 128;
+    en->codecpar->codec_id = AV_CODEC_ID_AC3;
+    av_dict_set(&av->metadata, "dash_catalog_generation", "2", 0);
+    assert(dash_update(&context, 0, 0, &changes, NULL) == DASH_UPDATE_WAIT && !changes);
+    playback.isPaused = 1;
+    reads = dash_pts_reads;
+    assert(dash_update(&context, 0, 0, &changes, NULL) == DASH_UPDATE_WAIT && !changes);
+    assert(dash_pts_reads == reads && dash_drains == drains);
+    assert(!dash_video_switches && !dash_audio_switches);
+    assert(!strcmp(dash_timing_track(&context, 1)->Encoding, "A_EAC3"));
+    assert(dash_timing_track(&context, 0)->pts == 10 * 90000);
+    /* nor by the command thread, which lists the tracks */
+    releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!container_ffmpeg_update_tracks(&context, NULL, 0));
+    getMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!strcmp(dash_timing_track(&context, 1)->Encoding, "A_EAC3"));
+    playback.isPaused = 0;
+
+    /* a seek back into the period that plays: nothing has to be restarted */
+    playback.stamp = (void *)(uintptr_t)11;
+    video->codecpar->width = 64;
+    en->codecpar->codec_id = AV_CODEC_ID_EAC3;
+    av_dict_set(&av->metadata, "dash_catalog_generation", "3", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+    assert(!dash_video_switches && !dash_audio_switches);
+
+    /* the same again, and the picture arrives */
+    dash_timing_track(&context, 0)->pts = dash_timing_track(&context, 1)->pts = 10 * 90000;
+    en->codecpar->codec_id = AV_CODEC_ID_AC3;
+    av_dict_set(&av->metadata, "dash_catalog_generation", "4", 0);
+    assert(dash_update(&context, 0, 0, &changes, NULL) == DASH_UPDATE_WAIT);
+    dash_position = 10 * 90000;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    assert(dash_audio_switches == 1 && !dash_video_switches);
+    assert(!strcmp(dash_timing_track(&context, 1)->Encoding, "A_AC3"));
+
+    /* "de" is not in the next period, "en" plays on: reading goes on, "de"
+     * stays in the list and can be selected until the picture is there */
+    dash_position = 14 * 90000;
+    dash_timing_track(&context, 0)->pts = dash_timing_track(&context, 1)->pts = 20 * 90000;
+    av_dict_set(&de->metadata, "dash_available", "0", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "5", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+    assert(dash_timing_count(&context) == 2);
+    id = de->id;
+    assert(!context.manager->audio->Command(&context, MANAGER_SET, &id));
+    assert(dash_timing_track(&context, 1)->Id == de->id);
+    id = en->id;
+    assert(!context.manager->audio->Command(&context, MANAGER_SET, &id));
+    /* later packets move the last timestamp, not the end of the period */
+    dash_timing_track(&context, 0)->pts = dash_timing_track(&context, 1)->pts = 29 * 90000;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && dash_timing_count(&context) == 2);
+    dash_position = 20 * 90000;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+    assert(dash_timing_count(&context) == 1);
+    assert(!dash_change_pending(&context));
+
+    /* the preferred language comes back: that is a switch, it waits */
+    assert(!dash_audio_preference(de));
+    av_dict_set(&de->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "6", 0);
+    assert(dash_update(&context, 0, 0, &changes, NULL) == DASH_UPDATE_WAIT);
+    dash_position = 29 * 90000;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    assert(dash_timing_track(&context, 1)->Id == de->id);
+
+    releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+    dash_position = 12 * 90000;
+    dash_video_switches = dash_audio_switches = dash_drains = dash_pts_reads = 0;
+    assert(!context.manager->audio->Command(&context, MANAGER_DEL, NULL));
+    assert(!context.manager->video->Command(&context, MANAGER_DEL, NULL));
+    avcodec_parameters_free(&dashPlayback[0].audio);
+    avcodec_parameters_free(&dashPlayback[0].video);
+    memset(&dashPlayback[0], 0, sizeof(dashPlayback[0]));
+    av_freep(&dashAudioLanguage);
+    av_freep(&dashAudioRole);
+    free_all_stored_avcodec_context();
+    avContextTab[0] = NULL;
+    av->iformat = NULL;
+    avformat_free_context(av);
+    notifications = before;
+    notification[0] = '\0';
 }
 
 static void dash_catalog_case(void)
@@ -1107,6 +1281,7 @@ int main(void)
     CustomIOCtx_t io = {0};
     dash_period_selection_case();
     dash_boundary_case();
+    dash_timing_case();
     dash_catalog_case();
 #if HAVE_AUDIO_XCODE
     transcode_tail_case(0, 0);

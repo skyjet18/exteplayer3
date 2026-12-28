@@ -270,12 +270,16 @@ rather than silently running with hardware sync disabled.
 Use the matching FFmpeg DASH changes together with this player. Static and live
 multi-period inputs publish a current-period catalog; inactive tracks are not
 listed. AVC/HEVC, audio codec and codec-header changes rebuild the affected
-writer/decoder before the first new packet. Buffered output drains the old PES
-queue, then waits for the decoder clock to reach the old media boundary before
-reconfiguration (50 ms video or 100 ms audio tolerance, 10 s without clock
-progress timeout). Paused transitions discard only the affected queued media
-instead of waiting for a paused decoder; further DASH read-ahead waits until
-playback resumes. When video stalls within 500 ms of its
+writer/decoder before the first new packet. The input is read ahead of the
+picture (up to the lead limit), so the first packet of such a period is held
+until the decoder clock has reached the old media boundary (50 ms video or
+100 ms audio tolerance, 10 s without clock progress timeout); then the PES
+queue of the buffered output is drained and the decoder reconfigured. Until
+then the track lists, the current tracks and the writers are those of the
+period that plays: a pause waits for the continue and loses nothing, a seek or
+an audio switch acts on that period. When only the tracks to choose from
+change, reading goes on and the lists are updated at the boundary. Further DASH
+read-ahead waits in a pause. When video stalls within 500 ms of its
 last submitted timestamp for at least 2 s and the audio clock is within 100 ms
 of its boundary, playback resumes with a warning; up to 500 ms of video tail
 may be lost. Audio-only boundaries also allow up to 100 ms of tail to be lost.

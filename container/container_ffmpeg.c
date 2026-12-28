@@ -130,9 +130,16 @@ typedef struct {
     int64_t catalog;
     void *stamp;
     int initialized;
+    int listPending;        /* the period read has other tracks, the one that plays goes on */
+    int64_t listPts;        /* where the period that plays ends */
+    int transcoderDrained;  /* for the change that is waited for */
 } DashPlaybackState;
+/* dash_update(): what has been read belongs to the next period, the decoders
+ * still play the one before. Nothing has been changed, ask again. */
+#define DASH_UPDATE_WAIT 1
 static DashPlaybackState dashPlayback[IPTV_AV_CONTEXT_MAX_NUM];
 static int dash_configuration_equal(const AVCodecParameters *, const AVCodecParameters *);
+static int dash_change_pending(Context_t *context);
 
 int container_ffmpeg_tracks_generation(void)
 {
@@ -4512,6 +4519,17 @@ static int AudioTranscoderProcess(AudioTranscoder_t *state, Context_t *context, 
 
 #include "drm_key_ffmpeg.c"
 
+/* a seek that is still to be done throws away what has been read: queued for
+ * the play thread, or noted in a pause for the continue */
+static int dash_seek_queued(Context_t *context)
+{
+    int queued;
+    getSeekMutex();
+    queued = g_do_seek_target_seconds;
+    releaseSeekMutex();
+    return queued || context->playback->seekOnContinue;
+}
+
 static void FFMPEGThread(Context_t *context)
 {
     char *lastRadioMessage[IPTV_AV_CONTEXT_MAX_NUM] = {NULL, NULL};
@@ -4965,8 +4983,8 @@ static void FFMPEGThread(Context_t *context)
 #endif
         }
 
-        /* Period changes can discard paused output; do not read ahead into
-         * more periods until playback resumes. Queued seeks are handled above. */
+        /* Do not read ahead into more periods until playback resumes. Queued
+         * seeks are handled above. */
         if (context->playback->isDash && context->playback->isPaused)
         {
             releaseMutex(__FILE__, __FUNCTION__,__LINE__);
@@ -5169,14 +5187,65 @@ static void FFMPEGThread(Context_t *context)
             readStallActiveMs = 0;
         }
 
-        if (!isWaitingForFinish && dashTracksUpdate)
+        /* The list of tracks can still be due when the end has been read. */
+        if (dashTracksUpdate && (!isWaitingForFinish || dashPlayback[cAVIdx].listPending))
         {
-            int changes = 0;
-            if (dashTracksUpdate(context, cAVIdx, 0, &changes, &audioTranscoder) < 0)
+            int changes = 0, dropped = 0;
+#ifdef HAVE_KEYFRAME_TRICK
+            int32_t trickBefore = trickSpeed;
+#endif
+            int ret = dashTracksUpdate(context, cAVIdx, 0, &changes, &audioTranscoder);
+            /* The packet belongs to a period with another configuration: it is
+             * held until the decoders have played the one before. The lock is
+             * free meanwhile: pause, seek and audio switch act on the period
+             * that plays, its tracks are the current ones until then. */
+            while (ret == DASH_UPDATE_WAIT && !isWaitingForFinish)
+            {
+                void *now;
+                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                reset_finish_timeout();
+                usleep(10000);
+                getMutex(__FILE__, __FUNCTION__,__LINE__);
+                if (!context->playback->isPlaying || PlaybackDieNow(0))
+                {
+                    ret = -1;
+                    break;
+                }
+#ifdef HAVE_KEYFRAME_TRICK
+                if (trickSpeed != trickBefore)
+                {
+                    /* the trick play reads from its own position */
+                    dropped = 1;
+                    break;
+                }
+#endif
+                /* in this order, see g_readStamp above */
+                now = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
+                if (context->playback->isSeeking || context->playback->isAudioSwitching)
+                    continue;
+                if (now != g_readStamp)
+                {
+                    if (dash_seek_queued(context))
+                    {
+                        dropped = 1;
+                        break;
+                    }
+                    /* cleared without a seek (audio switch, live): the packet
+                     * is the first one of the new run */
+                    g_readStamp = now;
+                    if (bufferSize > 0)
+                    {
+                        stamp = now;
+                        LinuxDvbBuffSetStamp(stamp);
+                    }
+                }
+                ret = dashTracksUpdate(context, cAVIdx, 0, &changes, &audioTranscoder);
+            }
+            if (ret < 0 || dropped)
             {
                 wrapped_packet_unref(&packet);
                 releaseMutex(__FILE__, __FUNCTION__,__LINE__);
-                if (context->playback->isSeeking && !PlaybackDieNow(0))
+                if (dropped || (context->playback->isSeeking && !PlaybackDieNow(0)))
                     continue;
                 context->playback->isPlaying = 0;
                 break;
@@ -7820,6 +7889,14 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
         }
     }
 
+    /* The demuxer is ahead in the next period: the tracks stay those of the
+     * period that plays, the play thread updates them when it ends. */
+    if (wait >= 0 && !initial && dash_change_pending(context))
+    {
+        releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+        return cERR_CONTAINER_FFMPEG_NO_ERROR;
+    }
+
     if (context->manager->subtitle)
     {
         context->manager->subtitle->Command(context, MANAGER_GET_TRACK, &currSubtitleTrack);
@@ -8709,75 +8786,203 @@ static int dash_output_select(Context_t *context, Output_t *output, Manager_t *m
     return 0;
 }
 
+static struct
+{
+    int active;
+    int have_pts;
+    uint64_t last_pts;
+    int64_t last_progress;
+} dashBoundary;
+
+/* Have the decoders played what was written of the period before?
+ * 0 yes, DASH_UPDATE_WAIT not yet (paused: not before the continue), -1 the
+ * playback has ended or failed. Does not wait itself. */
 static int dash_output_boundary(Context_t *context, const Track_t *video, const Track_t *audio)
 {
     const Track_t *track = video ? video : audio;
     Output_t *output = video ? context->output->video : context->output->audio;
-    int64_t last_progress = av_gettime_relative();
-    uint64_t last_pts = 0;
-    int have_pts = 0;
     uint64_t pts = 0;
-    void *stamp = context->playback->stamp;
-    if (!track || track->pts <= 4500 || context->playback->isPaused)
-        return 0;
-    while (context->playback->isPlaying && !context->playback->isSeeking &&
-           context->playback->stamp == stamp)
+    int64_t now;
+    if (!context->playback->isPlaying)
     {
-        if (context->playback->isPaused)
-            return 0;
-        if (!output || output->Command(context, OUTPUT_PTS, &pts) < 0)
-        {
-            dash_media_error("playback", "decoder_clock_failed", NULL);
-            return -1;
-        }
-        if (!video && LinuxDvbDiag)
-        {
-            LinuxDvbDiag_t diag;
-            LinuxDvbDiag(&diag);
-            if (diag.audioPts > 0)
-                pts = diag.audioPts;
-        }
-        if (pts_clock_difference((int64_t)pts, track->pts) >= (video ? -4500 : -9000))
-            return 0;
-        if (!have_pts || pts_clock_difference((int64_t)pts, (int64_t)last_pts) > 0)
-        {
-            have_pts = 1;
-            last_pts = pts;
-            last_progress = av_gettime_relative();
-        }
-        else if (video && audio && audio->pts > 9000 && pts && LinuxDvbDiag &&
-                 av_gettime_relative() - last_progress >= 2000000 &&
-                 pts_clock_difference((int64_t)pts, track->pts) >= -45000)
-        {
-            LinuxDvbDiag_t diag;
-            LinuxDvbDiag(&diag);
-            if (diag.videoPts == (int64_t)pts && diag.audioPts > 0 &&
-                pts_clock_difference(diag.audioPts, audio->pts) >= -9000)
-            {
-                ffmpeg_err("DASH decoder boundary stalled %"PRId64
-                           " ms before the last video timestamp; restarting decoder\n",
-                           -pts_clock_difference((int64_t)pts, track->pts) / 90);
-                E2iSendMsg("{\"media_warning\":{\"type\":\"video\","
-                          "\"reason\":\"decoder_boundary_stalled\"}}\n");
-                return 0;
-            }
-        }
-        if (av_gettime_relative() - last_progress >= 10000000)
-        {
-            LinuxDvbDiag_t diag;
-            memset(&diag, 0, sizeof(diag));
-            if (LinuxDvbDiag)
-                LinuxDvbDiag(&diag);
-            ffmpeg_err("DASH decoder boundary timeout: target=%"PRId64" clock=%"PRIu64"\n",
-                       (int64_t)track->pts, pts);
-            ffmpeg_err("DASH decoder clocks: video=%"PRId64" audio=%"PRId64"\n",
-                       diag.videoPts, diag.audioPts);
-            dash_media_error("playback", "decoder_boundary_timeout", NULL);
-            return -1;
-        }
-        usleep(10000);
+        dashBoundary.active = 0;
+        return -1;
     }
-    return -1;
+    if (!track || track->pts <= 4500)
+    {
+        dashBoundary.active = 0;
+        return 0;
+    }
+    now = av_gettime_relative();
+    if (!dashBoundary.active)
+    {
+        memset(&dashBoundary, 0, sizeof(dashBoundary));
+        dashBoundary.active = 1;
+        dashBoundary.last_progress = now;
+    }
+    if (context->playback->isPaused || context->playback->isSeeking)
+    {
+        /* the clock stands in a pause, that is no stuck decoder */
+        dashBoundary.last_progress = now;
+        return DASH_UPDATE_WAIT;
+    }
+    if (!output || output->Command(context, OUTPUT_PTS, &pts) < 0)
+    {
+        dashBoundary.active = 0;
+        dash_media_error("playback", "decoder_clock_failed", NULL);
+        return -1;
+    }
+    if (!video && LinuxDvbDiag)
+    {
+        LinuxDvbDiag_t diag;
+        LinuxDvbDiag(&diag);
+        if (diag.audioPts > 0)
+            pts = diag.audioPts;
+    }
+    if (pts_clock_difference((int64_t)pts, track->pts) >= (video ? -4500 : -9000))
+    {
+        dashBoundary.active = 0;
+        return 0;
+    }
+    if (!dashBoundary.have_pts || pts_clock_difference((int64_t)pts, (int64_t)dashBoundary.last_pts) > 0)
+    {
+        dashBoundary.have_pts = 1;
+        dashBoundary.last_pts = pts;
+        dashBoundary.last_progress = av_gettime_relative();
+    }
+    else if (video && audio && audio->pts > 9000 && pts && LinuxDvbDiag &&
+             av_gettime_relative() - dashBoundary.last_progress >= 2000000 &&
+             pts_clock_difference((int64_t)pts, track->pts) >= -45000)
+    {
+        LinuxDvbDiag_t diag;
+        LinuxDvbDiag(&diag);
+        if (diag.videoPts == (int64_t)pts && diag.audioPts > 0 &&
+            pts_clock_difference(diag.audioPts, audio->pts) >= -9000)
+        {
+            ffmpeg_err("DASH decoder boundary stalled %"PRId64
+                       " ms before the last video timestamp; restarting decoder\n",
+                       -pts_clock_difference((int64_t)pts, track->pts) / 90);
+            E2iSendMsg("{\"media_warning\":{\"type\":\"video\","
+                      "\"reason\":\"decoder_boundary_stalled\"}}\n");
+            dashBoundary.active = 0;
+            return 0;
+        }
+    }
+    if (av_gettime_relative() - dashBoundary.last_progress >= 10000000)
+    {
+        LinuxDvbDiag_t diag;
+        memset(&diag, 0, sizeof(diag));
+        if (LinuxDvbDiag)
+            LinuxDvbDiag(&diag);
+        ffmpeg_err("DASH decoder boundary timeout: target=%"PRId64" clock=%"PRIu64"\n",
+                   (int64_t)track->pts, pts);
+        ffmpeg_err("DASH decoder clocks: video=%"PRId64" audio=%"PRId64"\n",
+                   diag.videoPts, diag.audioPts);
+        dash_media_error("playback", "decoder_boundary_timeout", NULL);
+        dashBoundary.active = 0;
+        return -1;
+    }
+    return DASH_UPDATE_WAIT;
+}
+
+static int dash_catalog(const AVFormatContext *av, int64_t *catalog)
+{
+    AVDictionaryEntry *generation = av_dict_get(av->metadata, "dash_catalog_generation", NULL, 0);
+    char *end;
+
+    *catalog = 0;
+    if (!generation)
+        return 0;
+    errno = 0;
+    *catalog = strtoll(generation->value, &end, 10);
+    if (errno || *end || *catalog < 0)
+    {
+        ffmpeg_err("invalid DASH catalog generation\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int dash_track_changed(const AVCodecParameters *saved, int savedId, const Track_t *track)
+{
+    return savedId != (track ? track->Id : -1) ||
+           !dash_configuration_equal(saved, track ? get_codecpar(track->stream) : NULL) ||
+           (track && !dash_stream_available(track->stream));
+}
+
+/* The demuxer has announced a change that the play thread has not taken yet. */
+static int dash_change_pending(Context_t *context)
+{
+    const DashPlaybackState *state = &dashPlayback[0];
+    const AVFormatContext *av = avContextTab[0];
+    Track_t *video = NULL, *audio = NULL;
+    int64_t catalog;
+
+    if (!state->initialized || !av || !av->iformat || strcmp(av->iformat->name, "dash"))
+        return 0;
+    if (state->listPending || dash_catalog(av, &catalog) < 0 || catalog != state->catalog)
+        return 1;
+    context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
+    context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
+    return dash_track_changed(state->video, state->videoId, video) ||
+           dash_track_changed(state->audio, state->audioId, audio);
+}
+
+/* Will update_tracks() take another audio track with the streams that are
+ * available now? Its packets are discarded until then: the switch has to come
+ * with the first packet of the period, not when the list is updated. */
+static int dash_audio_choice_changes(const AVFormatContext *av, const Track_t *audio)
+{
+    Track_t *tracks;
+    int count = 0, current = -1, best, changes;
+    unsigned int i;
+
+    if (!dashAudioLanguage)
+        return 0;
+    tracks = av_calloc(av->nb_streams, sizeof(*tracks));
+    if (!tracks)
+        return 0;
+    for (i = 0; i < av->nb_streams; i++)
+    {
+        AVStream *stream = av->streams[i];
+        AVDictionaryEntry *language = av_dict_get(stream->metadata, "language", NULL, 0);
+        int32_t version = 0;
+
+        if (get_codecpar(stream)->codec_type != AVMEDIA_TYPE_AUDIO || !dash_stream_available(stream) ||
+            !Codec2Encoding((int32_t)get_codecpar(stream)->codec_id, (int32_t)get_codecpar(stream)->codec_type,
+                            get_codecpar(stream)->extradata, get_codecpar(stream)->extradata_size,
+                            get_codecpar(stream)->profile, &version))
+            continue;
+        tracks[count].Id = (int)i;
+        tracks[count].stream = stream;
+        tracks[count].Name = language ? language->value : "und";
+#if HAVE_CH_LAYOUT
+        tracks[count].channels = get_codecpar(stream)->ch_layout.nb_channels;
+#else
+        tracks[count].channels = get_codecpar(stream)->channels;
+#endif
+        if (audio && audio->stream == stream)
+        {
+            tracks[count].inject_as_pcm = audio->inject_as_pcm;
+            tracks[count].transcode = audio->transcode;
+            current = count;
+        }
+        count++;
+    }
+    best = dash_preferred_audio(tracks, count, current >= 0 ? current : 0);
+    changes = count && best != current;
+    av_free(tracks);
+    return changes;
+}
+
+/* The video position (of an input without video the audio one) has come to pts. */
+static int dash_clock_reached(Context_t *context, int video, int64_t pts)
+{
+    Output_t *output = video ? context->output->video : context->output->audio;
+    uint64_t clock = 0;
+
+    return pts <= 4500 || !output || output->Command(context, OUTPUT_PTS, &clock) < 0 ||
+           pts_clock_difference((int64_t)clock, pts) >= -4500;
 }
 
 static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int *changes,
@@ -8787,28 +8992,18 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
     AVFormatContext *av = avContextTab[avIdx];
     Track_t *video = NULL, *audio = NULL;
     Track_t old_video = {0}, old_audio = {0};
-    AVDictionaryEntry *generation;
     int64_t catalog = 0;
     void *stamp = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
     int output_reset = state->initialized && state->stamp != stamp;
     int audio_changed, video_changed, catalog_changed, ret;
+    int list_only = 0;
     unsigned int i;
 
     *changes = 0;
     if (!av || !av->iformat || strcmp(av->iformat->name, "dash"))
         return 0;
-    generation = av_dict_get(av->metadata, "dash_catalog_generation", NULL, 0);
-    if (generation)
-    {
-        char *end;
-        errno = 0;
-        catalog = strtoll(generation->value, &end, 10);
-        if (errno || *end || catalog < 0)
-        {
-            ffmpeg_err("invalid DASH catalog generation\n");
-            return -1;
-        }
-    }
+    if (dash_catalog(av, &catalog) < 0)
+        return -1;
     context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
     context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
     if (output_reset)
@@ -8819,28 +9014,51 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
             video->pts = video->dts = 0;
         if (audio)
             audio->pts = audio->dts = 0;
+        dashBoundary.active = 0;
+        state->listPending = 0;
+        state->transcoderDrained = 0;
     }
     if (audio && __atomic_exchange_n(&dashAudioPreferencePending, -1, __ATOMIC_ACQ_REL) == audio->Id &&
         dash_audio_preference(audio->stream) < 0)
         return -1;
-    video_changed = state->initialized &&
-        (state->videoId != (video ? video->Id : -1) ||
-         !dash_configuration_equal(state->video, video ? get_codecpar(video->stream) : NULL) ||
-         (video && !dash_stream_available(video->stream)));
-    audio_changed = state->initialized &&
-        (state->audioId != (audio ? audio->Id : -1) ||
-         !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL) ||
-         (audio && !dash_stream_available(audio->stream)));
+    video_changed = state->initialized && dash_track_changed(state->video, state->videoId, video);
+    audio_changed = state->initialized && dash_track_changed(state->audio, state->audioId, audio);
     catalog_changed = state->initialized && catalog != state->catalog;
     if (!initial && !catalog_changed && !video_changed && !audio_changed)
     {
         state->stamp = stamp;
+        state->listPending = 0;
         return 0;
+    }
+    /* What was read is ahead of what plays, by up to the lead limit. All that
+     * follows is for the period that has been read: the tracks, the writers
+     * and the decoders stay as they are until the one before has played. */
+    if (!initial && !output_reset)
+    {
+        if (video_changed || audio_changed || dash_audio_choice_changes(av, audio))
+        {
+            if (context->playback->isPaused || context->playback->isSeeking)
+                return DASH_UPDATE_WAIT;
+        }
+        else
+        {
+            /* Other tracks to choose from, those that play go on: reading does
+             * too, only the list has to wait. */
+            const Track_t *track = video ? video : audio;
+            if (!state->listPending)
+            {
+                state->listPending = 1;
+                state->listPts = track ? track->pts : 0;
+            }
+            if (!dash_clock_reached(context, video != NULL, state->listPts))
+                return 0;
+            list_only = 1;
+        }
     }
     if (!initial)
     {
 #if HAVE_AUDIO_XCODE
-        if (!output_reset && audio_changed && state->audio && transcoder &&
+        if (!output_reset && !state->transcoderDrained && audio_changed && state->audio && transcoder &&
             transcoder->encoder && transcoder->target == AUDIO_XCODE_EAC3 &&
             (state->audio->codec_id == AV_CODEC_ID_AAC ||
              state->audio->codec_id == AV_CODEC_ID_AAC_LATM) &&
@@ -8852,31 +9070,11 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
                 dash_media_error("audio", "transcoder_drain_failed", NULL);
                 return -1;
             }
-            stamp = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
-            output_reset = state->stamp != stamp;
-            context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
-            context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
-            if (output_reset)
-            {
-                if (video)
-                    video->pts = video->dts = 0;
-                if (audio)
-                    audio->pts = audio->dts = 0;
-            }
-            video_changed = state->videoId != (video ? video->Id : -1) ||
-                !dash_configuration_equal(state->video, video ? get_codecpar(video->stream) : NULL) ||
-                (video && !dash_stream_available(video->stream));
-            audio_changed = state->audioId != (audio ? audio->Id : -1) ||
-                !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL) ||
-                (audio && !dash_stream_available(audio->stream));
-            if (!audio_changed)
-                AudioTranscoderClose(transcoder);
+            state->transcoderDrained = 1;
+            /* the lock was free for the writes: look again */
+            return DASH_UPDATE_WAIT;
         }
 #endif
-        ffmpeg_printf(10, "DASH change: catalog=%d video=%d audio=%d reset=%d "
-                      "video_pts=%"PRId64" audio_pts=%"PRId64"\n",
-                      catalog_changed, video_changed, audio_changed, output_reset,
-                      video ? (int64_t)video->pts : -1, audio ? (int64_t)audio->pts : -1);
         if (video)
             old_video.pts = video->pts;
         if (audio)
@@ -8886,6 +9084,17 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
                 old_audio.pts = transcoder && transcoder->stream == audio->stream &&
                                 transcoder->have_output_pts ? transcoder->last_output_pts : 0;
         }
+        if (!output_reset && !list_only)
+        {
+            ret = dash_output_boundary(context, state->video && video_changed ? &old_video : NULL,
+                                       state->audio ? &old_audio : NULL);
+            if (ret)
+                return ret;
+        }
+        ffmpeg_printf(10, "DASH change: catalog=%d video=%d audio=%d reset=%d "
+                      "video_pts=%"PRId64" audio_pts=%"PRId64"\n",
+                      catalog_changed, video_changed, audio_changed, output_reset,
+                      video ? (int64_t)video->pts : -1, audio ? (int64_t)audio->pts : -1);
         if (catalog_changed)
             for (i = 0; i < av->nb_streams; i++)
                 if (av_dict_set(&av->streams[i]->metadata, "ep3_unplayable", NULL, 0) < 0)
@@ -8907,10 +9116,6 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
             return -1;
         if (!output_reset && state->audio && audio_changed &&
             context->output->audio->Command(context, OUTPUT_DRAIN, "audio") < 0)
-            return -1;
-        if (!output_reset && (video_changed || audio_changed) &&
-            dash_output_boundary(context, state->video && video_changed ? &old_video : NULL,
-                                 state->audio ? &old_audio : NULL) < 0)
             return -1;
         if (video_changed)
             video_live_reset();
@@ -8974,6 +9179,8 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
     state->catalog = catalog;
     state->stamp = stamp;
     state->initialized = 1;
+    state->listPending = 0;
+    state->transcoderDrained = 0;
     if (!video && !audio)
     {
         dash_media_error("playback", "no_playable_media", NULL);
