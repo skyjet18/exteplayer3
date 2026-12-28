@@ -21,6 +21,12 @@
  * of the stream, it still shows the old position (the decoder plays out what
  * it has, or waits for the clear the first new packet brings). Nothing is
  * held until the clock has reached the first timestamp of the run.
+ *
+ * An audio switch in a pause is no such run: the continue seeks to the
+ * position of the pause (seekOnContinue), so what is read until then is
+ * thrown away. Static DASH clears both decoders at the switch and starts a new
+ * run ahead of the clock; without a limit the pause would fill the driver
+ * again. The noted position is the clock until the continue.
  */
 #include <inttypes.h>
 #include <stdlib.h>
@@ -91,11 +97,21 @@ void container_ffmpeg_get_lead_state(int *dev, int64_t *sinceMs, uint32_t total[
     total[1] = g_lead_held_ms[1];
 }
 
+/* an audio switch in the running pause has noted the position to go on from */
+static int LeadSwitchedInPause(Context_t *ctx)
+{
+    PlaybackHandler_t *pb = ctx->playback;
+
+    return pb->isPaused && pb->seekOnContinue && pb->seekOnContinuePts > 0;
+}
+
 /* the clock of the decoder of the stream in 90 kHz, <= 0 none */
-static int64_t LeadClock(int32_t audio)
+static int64_t LeadClock(Context_t *ctx, int32_t audio)
 {
     LinuxDvbDiag_t diag;
 
+    if (LeadSwitchedInPause(ctx))
+        return ctx->playback->seekOnContinuePts;
     if (!LinuxDvbDiag)
         return -1;
     LinuxDvbDiag(&diag);
@@ -144,11 +160,11 @@ static void LeadLimitWait(Context_t *ctx, int32_t audio, int64_t pts)
         g_lead_run[audio] = pts;
     if (!LeadMayWait(ctx, stamp))
         return;
-    clock = LeadClock(audio);
+    clock = LeadClock(ctx, audio);
     if (clock <= 0)
         return;
     /* the decoder does not play this run yet: its clock says nothing */
-    if (LeadAhead(g_lead_run[audio], clock) > 0)
+    if (!LeadSwitchedInPause(ctx) && LeadAhead(g_lead_run[audio], clock) > 0)
         return;
     limit = (int64_t)limitMs * 90LL;
     ahead = LeadAhead(pts, clock);
@@ -179,7 +195,7 @@ static void LeadLimitWait(Context_t *ctx, int32_t audio, int64_t pts)
 
         PlaybackWaitChange(serial, LEAD_WAIT_MS);
         now = LeadNowMs();
-        clock = LeadClock(audio);
+        clock = LeadClock(ctx, audio);
         if (clock <= 0)
             break;
         if (ctx->playback->isPaused)
