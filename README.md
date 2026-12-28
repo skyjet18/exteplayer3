@@ -277,7 +277,8 @@ until the decoder clock has reached the old media boundary (50 ms video or
 queue of the buffered output is drained and the decoder reconfigured. Until
 then the track lists, the current tracks and the writers are those of the
 period that plays: a pause waits for the continue and loses nothing, a seek or
-an audio switch acts on that period. When only the tracks to choose from
+an audio switch acts on that period. Winding does not wait: its keyframes are
+written one by one, each when it is due. When only the tracks to choose from
 change, reading goes on and the lists are updated at the boundary. Further DASH
 read-ahead waits in a pause. When video stalls within 500 ms of its
 last submitted timestamp for at least 2 s and the audio clock is within 100 ms
