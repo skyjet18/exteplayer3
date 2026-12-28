@@ -173,6 +173,9 @@ int main(void)
         stamp_before_clear = playback.stamp;
         assert(!PlaybackSwitchAudio(&context, &track)); /* Same track: no reset. */
         assert(clears == 4 && switches == 3 && playback.stamp == stamp_before_clear);
+        track = -1; /* not in the list: the selected track plays on */
+        assert(PlaybackSwitchAudio(&context, &track) < 0 && selected == 1);
+        assert(clears == 4 && switches == 3 && playback.stamp == stamp_before_clear);
         track = 0;
         clear_error = -1;
         assert(PlaybackSwitchAudio(&context, &track) < 0);
