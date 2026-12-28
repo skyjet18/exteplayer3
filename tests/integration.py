@@ -24,6 +24,9 @@ import zlib
 
 import h264_avcc_mp4
 
+TEST_DASH_KID = "00112233445566778899aabbccddeeff"
+TEST_DASH_KEY = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
 
 def run(*args):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
@@ -124,6 +127,7 @@ class Player:
             self.process.stderr.close()
             self.log.seek(0)
             output = self.log.read().decode(errors="replace")
+            self.raw_stdout = output
             self.log.close()
         assert self.process.returncode == 0, (
             self.process.returncode, self.messages, output[-6000:], "".join(self.raw_stderr)[-6000:])
@@ -1120,6 +1124,268 @@ def cc_seek_back(player_path, target):
     return [message["s_a"] for message in player.messages[mark:] if "s_a" in message]
 
 
+def dash_pes_periods(path, duration, count):
+    data = path.read_bytes()
+    periods = [bytearray() for _ in range(count)]
+    marker = re.compile(b"\x00\x00\x01[\xbd\xc0-\xef]")
+    offset, pending = 0, bytearray()
+    while offset < len(data):
+        assert data[offset:offset + 3] == b"\x00\x00\x01", (path, offset)
+        assert offset + 9 <= len(data), (path, offset)
+        length = int.from_bytes(data[offset + 4:offset + 6], "big")
+        start = offset + 9 + data[offset + 8]
+        following = marker.search(data, start) if not length else None
+        end = offset + 6 + length if length else following.start() if following else len(data)
+        assert start <= end <= len(data), (path, offset, start, end)
+        if data[offset + 7] & 0x80:
+            pts_bytes = data[offset + 9:offset + 14]
+            assert len(pts_bytes) == 5
+            pts = (((pts_bytes[0] >> 1) & 7) << 30 | pts_bytes[1] << 22 |
+                   (pts_bytes[2] >> 1) << 15 | pts_bytes[3] << 7 | pts_bytes[4] >> 1)
+            period = min(count - 1, int(pts / (duration * 90000)))
+            periods[period].extend(pending)
+            pending.clear()
+            periods[period].extend(data[start:end])
+        else:
+            pending.extend(data[start:end])
+        offset = end
+    assert not pending, (path, len(pending))
+    return periods
+
+
+def dash_period_fixture(args, root, name, videos, audio_codecs, languages, sizes):
+    duration = 1.92
+    namespace = "urn:mpeg:dash:schema:mpd:2011"
+    ET.register_namespace("", namespace)
+    tag = lambda local: f"{{{namespace}}}{local}"
+    manifest = ET.Element(tag("MPD"), type="static", profiles="urn:mpeg:dash:profile:isoff-live:2011",
+                          mediaPresentationDuration=f"PT{duration * len(videos):.6f}S",
+                          minBufferTime="PT0.1S")
+    frequencies = {"en": 440, "cs": 660, "sk": 880, "pt": 1100}
+    target = root / name
+    target.mkdir()
+    for number, (video_codec, audio_config, tracks, size) in enumerate(
+            zip(videos, audio_codecs, languages, sizes)):
+        directory = target / f"p{number}"
+        directory.mkdir()
+        codec, rate, channels = audio_config
+        command = [args.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i",
+                   f"testsrc2=size={size[0]}x{size[1]}:rate=25"]
+        for language in tracks:
+            command += ["-f", "lavfi", "-i", f"sine=frequency={frequencies[language]}:sample_rate={rate}"]
+        command += ["-map", "0:v"]
+        for index, language in enumerate(tracks):
+            command += ["-map", f"{index + 1}:a", f"-metadata:s:a:{index}", f"language={language}"]
+        command += ["-t", str(duration), "-c:v", video_codec, "-threads:v", "1", "-g", "24",
+                    "-bf", "0", "-c:a", codec, "-ar", str(rate), "-ac", str(channels)]
+        if video_codec == "libx265":
+            command += ["-x265-params", "pools=none:frame-threads=1:keyint=24:min-keyint=24:scenecut=0"]
+        else:
+            command += ["-sc_threshold", "0"]
+        adaptations = " ".join(f"id={index},streams={index}" for index in range(len(tracks) + 1))
+        command += ["-adaptation_sets", adaptations, "-seg_duration", "0.96",
+                    "-use_template", "1", "-use_timeline", "1"]
+        if name == "video-periods" and number == 1:
+            command += ["-single_file", "1"]
+        if name == "encrypted-periods" and number == 2:
+            command += ["-format_options", f"encryption_scheme=cenc-aes-ctr:"
+                        f"encryption_key={TEST_DASH_KEY}:encryption_kid={TEST_DASH_KID}"]
+        command += ["-f", "dash", str(directory / "manifest.mpd")]
+        run(*command)
+        period = ET.parse(directory / "manifest.mpd").getroot().find(tag("Period"))
+        assert period is not None
+        period.set("id", str(number))
+        period.set("start", f"PT{number * duration:.6f}S")
+        period.set("duration", f"PT{duration:.6f}S")
+        for representation in period.iter(tag("Representation")):
+            base = representation.find(tag("BaseURL"))
+            if base is not None:
+                base.text = f"p{number}/{base.text}"
+            else:
+                for node in representation.iter():
+                    for attribute in ("media", "initialization", "sourceURL"):
+                        value = node.get(attribute)
+                        if value:
+                            node.set(attribute, f"p{number}/{value}")
+        manifest.append(period)
+    ET.ElementTree(manifest).write(target / "manifest.mpd", encoding="utf-8", xml_declaration=True)
+    return target, duration
+
+
+def check_dash_periods(args):
+    with tempfile.TemporaryDirectory(prefix="exteplayer3-dash-periods-") as directory:
+        root = Path(directory)
+        pause_armed = threading.Event()
+        pause_at_period = threading.Event()
+        release_period = threading.Event()
+        following_period = threading.Event()
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *arguments, **keywords):
+                super().__init__(*arguments, directory=str(root), **keywords)
+
+            def log_message(self, *arguments):
+                pass
+
+            def do_GET(self):
+                if pause_armed.is_set():
+                    if self.path.startswith("/video-periods/p1/"):
+                        pause_at_period.set()
+                        if not release_period.wait(timeout=10):
+                            return self.send_error(503)
+                    elif self.path.startswith("/video-periods/p2/"):
+                        following_period.set()
+                header = self.headers.get("Range")
+                if not header:
+                    return super().do_GET()
+                match = re.fullmatch(r"bytes=(\d+)-(\d*)", header)
+                path = Path(self.translate_path(self.path))
+                if not match or not path.is_file():
+                    return self.send_error(416 if match else 400)
+                size = path.stat().st_size
+                start = int(match[1])
+                end = min(int(match[2]) if match[2] else size - 1, size - 1)
+                if start > end:
+                    return self.send_error(416)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                with path.open("rb") as stream:
+                    stream.seek(start)
+                    self.wfile.write(stream.read(end - start + 1))
+
+        cases = [
+            ("video-periods", ["libx264", "libx264", "libx265", "libx265", "libx264"],
+             [("eac3", 48000, 2)] * 5,
+             [["en"], ["cs", "sk", "en"], ["cs", "sk", "en"], ["pt"], ["cs", "sk", "en"]],
+             [(64, 64), (96, 64), (96, 64), (128, 64), (64, 64)]),
+            ("audio-periods", ["libx264"] * 3,
+             [("aac", 48000, 1), ("eac3", 48000, 2), ("ac3", 44100, 2)],
+             [["en"]] * 3, [(64, 64)] * 3),
+            ("preference-periods", ["libx264"] * 6, [("eac3", 48000, 2)] * 6,
+             [["en"], ["cs", "sk", "en"], ["cs", "sk", "en"], ["pt"],
+              ["cs", "sk", "en"], ["en", "pt"]], [(64, 64)] * 6),
+            ("encrypted-periods", ["libx264", "libx264", "libx265", "libx264"],
+             [("eac3", 48000, 2), ("eac3", 48000, 2),
+              ("aac", 48000, 2), ("eac3", 48000, 2)],
+             [["en"], ["en"], ["cs"], ["en"]], [(64, 64)] * 4),
+        ]
+        fixtures = [(case, dash_period_fixture(args, root, *case)) for case in cases]
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            for case, (target, duration) in fixtures:
+                name, videos, audio_configs, languages, sizes = case
+                audio_encodings = {"aac": "A_AAC", "eac3": "A_EAC3", "ac3": "A_AC3"}
+                expected = [(sorted(tracks), "en" if "en" in tracks else tracks[0], *size,
+                             "V_HEVC" if encoder == "libx265" else "V_MPEG4/ISO/AVC",
+                             audio_encodings[codec], rate, "mono" if channels == 1 else "stereo")
+                            for tracks, size, encoder, (codec, rate, channels) in
+                            zip(languages, sizes, videos, audio_configs)]
+                if name == "preference-periods":
+                    expected[-1] = (expected[-1][0], "pt", *expected[-1][2:])
+                env = dict(os.environ, EP3_FAKE_AUDIO_CLOCK="1", EP3_LIVE_SYNC="0")
+                key = ["--key", f"{TEST_DASH_KID}:{TEST_DASH_KEY}"] if name == "encrypted-periods" else []
+                player = Player(args.player, *key, "-L", "FFMPEG_DEBUG_LEVEL:10", "-L", "FFMPEG_SILENT:0",
+                                f"http://127.0.0.1:{server.server_port}/{name}/manifest.mpd",
+                                env=env)
+                observed = []
+                try:
+                    video = player.wait("v_c")
+                    tracks = player.wait("a_l")
+                    current = player.wait("a_c")
+                    observed.append((sorted(track["n"] for track in tracks), current["n"],
+                                     video["w"], video["h"], video["e"],
+                                     current["e"], current["sr"], current["cl"]))
+                    assert observed[0] == expected[0], (name, observed, expected)
+                    for number in range(1, len(videos)):
+                        deadline = time.monotonic() + 10
+                        while time.monotonic() < deadline:
+                            player.wait("tracks_changed")
+                            player.command("al")
+                            tracks = player.wait("a_l")
+                            player.command("ac")
+                            current = player.wait("a_c")
+                            player.command("vc")
+                            video = player.wait("v_c")
+                            snapshot = (sorted(track["n"] for track in tracks), current["n"],
+                                        video["w"], video["h"], video["e"],
+                                        current["e"], current["sr"], current["cl"])
+                            if snapshot == expected[number]:
+                                observed.append(snapshot)
+                                if name == "preference-periods" and number == 3:
+                                    player.command(f"a{current['id']}")
+                                    assert player.wait("a_s")["sts"] == 0
+                                break
+                        assert len(observed) == number + 1, (name, number, observed, player.messages)
+                    player.process.wait(timeout=duration + 8)
+                finally:
+                    player.stop()
+                    if len(observed) < len(videos):
+                        print(player.raw_stdout[-6000:])
+                assert not any("media_error" in message for message in player.messages), player.messages
+                assert observed == expected, (name, observed, expected)
+                video_periods = dash_pes_periods(Path(args.dash_video_pes), duration, len(videos))
+                audio_periods = dash_pes_periods(Path(args.dash_audio_pes), duration, len(videos))
+                video_headers = b""
+                if videos[0] == "libx264":
+                    # AVC can retain decoder state across unchanged periods.
+                    starts = list(re.finditer(b"\x00\x00(?:\x00)?\x01", video_periods[0]))
+                    for index, start in enumerate(starts):
+                        end = starts[index + 1].start() if index + 1 < len(starts) else len(video_periods[0])
+                        if video_periods[0][start.end()] & 31 in (7, 8):
+                            video_headers += video_periods[0][start.start():end]
+                    assert video_headers
+                for number, (video, audio, encoder, audio_config, size, tracks) in enumerate(zip(
+                        video_periods, audio_periods, videos, audio_configs, sizes, languages)):
+                    video_path = target / f"captured-{number}.video"
+                    audio_path = target / f"captured-{number}.audio"
+                    video_path.write_bytes((video_headers if encoder == "libx264" else b"") + video)
+                    audio_path.write_bytes(audio)
+                    decoded = run(args.ffmpeg, "-v", "error", "-f", "hevc" if encoder == "libx265" else "h264",
+                                  "-i", str(video_path), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+                    frames = len(decoded) // (size[0] * size[1] * 3 // 2)
+                    assert frames >= 44, (name, number, frames)
+                    pcm = run(args.ffmpeg, "-v", "error", "-f", audio_config[0],
+                              "-i", str(audio_path), "-ac", "1", "-ar", "48000", "-f", "s16le", "-").stdout
+                    assert len(pcm) >= duration * 48000 * 2 * 0.85, (name, number, len(pcm))
+                    samples = struct.unpack("<4096h", pcm[8192:16384])
+                    powers = {}
+                    for frequency in (440, 660, 880, 1100):
+                        cosine = sum(value * math.cos(index * 2 * math.pi * frequency / 48000)
+                                     for index, value in enumerate(samples))
+                        sine = sum(value * math.sin(index * 2 * math.pi * frequency / 48000)
+                                   for index, value in enumerate(samples))
+                        powers[frequency] = cosine * cosine + sine * sine
+                    expected_frequency = {"en": 440, "cs": 660, "sk": 880, "pt": 1100}[expected[number][1]]
+                    assert max(powers, key=powers.get) == expected_frequency, (name, number, powers)
+                print(f"{name}: catalog, preference, decoded video and audio passed")
+            pause_armed.set()
+            player = Player(args.player, f"http://127.0.0.1:{server.server_port}/video-periods/manifest.mpd",
+                            env=dict(os.environ, EP3_FAKE_AUDIO_CLOCK="1", EP3_LIVE_SYNC="0"))
+            try:
+                player.wait("v_c")
+                assert pause_at_period.wait(timeout=10)
+                player.command("p")
+                assert player.wait("PLAYBACK_PAUSE")["sts"] == 0
+                release_period.set()
+                assert not following_period.wait(timeout=2), "read through another DASH period while paused"
+                player.command("c")
+                assert player.wait("PLAYBACK_CONTINUE")["sts"] == 0
+                assert following_period.wait(timeout=10), "DASH read did not resume"
+            finally:
+                release_period.set()
+                player.stop()
+            print("pause-period: no read-ahead into another period until resume")
+        finally:
+            release_period.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--player", required=True)
@@ -1127,7 +1393,13 @@ def main():
     parser.add_argument("--pcm-fifo", help="Isolated path compiled into the host player")
     parser.add_argument("--video-socket", default="/tmp/exteplayer3-host-video.socket",
                         help="Video socket path compiled into the host player")
+    parser.add_argument("--dash-periods-only", action="store_true")
+    parser.add_argument("--dash-video-pes", default="/tmp/ep3-dash-video.pes")
+    parser.add_argument("--dash-audio-pes", default="/tmp/ep3-dash-audio.pes")
     args = parser.parse_args()
+    if args.dash_periods_only:
+        check_dash_periods(args)
+        return
     with tempfile.TemporaryDirectory(prefix="exteplayer3-integration-") as directory:
         root = Path(directory)
         video = root / "video.yuv"
@@ -1468,7 +1740,8 @@ def main():
                 finally:
                     player.stop()
                 assert abs(after - before) <= 1500, (mpd, before, after)
-                assert elapsed - 600 <= later - after <= elapsed + 600, (mpd, after, later, elapsed)
+                assert elapsed - 600 <= later - after <= elapsed + 600, (
+                    mpd, after, later, elapsed, player.messages[-12:], log[-4000:])
                 # written PTS: back from the read position to the playback
                 # position at the switch, video and audio of the new track together
                 written, pts = [], None

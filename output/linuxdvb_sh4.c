@@ -1200,6 +1200,23 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         *((unsigned long long int*)argument) = (unsigned long long int)pts;
         break;
     }
+    case OUTPUT_DRAIN: {
+        ret = isBufferedOutput ? LinuxDvbBuffDrain(context, argument) : 0;
+        break;
+    }
+    case OUTPUT_SUSPEND_MEDIA: {
+        int video = !strcmp(argument, "video");
+        int fd = video ? videofd : audiofd;
+        getLinuxDVBMutex();
+        if (fd >= 0 && (ioctl(fd, video ? VIDEO_STOP : AUDIO_STOP, 0) < 0 ||
+                        ioctl(fd, video ? VIDEO_CLEAR_BUFFER : AUDIO_CLEAR_BUFFER, 0) < 0))
+        {
+            linuxdvb_err("suspending %s decoder failed: %s\n", (char *)argument, strerror(errno));
+            ret = cERR_LINUXDVB_ERROR;
+        }
+        releaseLinuxDVBMutex();
+        break;
+    }
     case OUTPUT_SWITCH: {
         ret = LinuxDvbSwitch(context, (char*)argument);
         break;

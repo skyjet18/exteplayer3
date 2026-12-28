@@ -1649,6 +1649,21 @@ static int HandleTracks(Manager_t *ptrManager, const PlaybackCmd_t playbackSwitc
     {
         case 'l': 
         {
+            static int tracksSeen[3];
+            int kind = argvBuff[0] == 'a' ? 0 : argvBuff[0] == 'v' ? 1 : 2;
+            int generation = container_ffmpeg_tracks_generation();
+            if (tracksSeen[kind] != generation)
+            {
+                strbuffer_free(ptrManager->tracks_cache);
+                ptrManager->tracks_cache = NULL;
+                if (kind == 0)
+                {
+                    FreeTracks(audioTracks);
+                    audioTracks = NULL;
+                    audioTracksListed = 0;
+                }
+                tracksSeen[kind] = generation;
+            }
             /* The audio list has values that change while the track plays.
              * Only those values are taken again, the list is formatted from
              * the copy of the last MANAGER_LIST: that refreshes the tracks
@@ -2392,6 +2407,7 @@ static void SendExtended(int trick)
                ",\"hlsseg\":%d"
                ",\"drmkey\":%d"
                ",\"mpdopt\":1"
+               ",\"dashperiod\":1"
                ",\"cover\":1"
                ",\"c_l\":1"
                ",\"seekms\":1"

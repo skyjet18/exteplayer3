@@ -30,6 +30,8 @@ typedef struct Context_s
 } Context_t;
 
 int container_ffmpeg_update_tracks(Context_t *context, char *filename, int initial);
+int container_ffmpeg_tracks_generation(void);
+void container_ffmpeg_audio_preference(int32_t id);
 int32_t container_ffmpeg_get_hdr_type(void);
 
 const char* GetGraphicSubPath();

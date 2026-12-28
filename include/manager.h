@@ -20,6 +20,7 @@ typedef enum {
     MANAGER_REGISTER_UPDATED_TRACK_INFO,
     MANAGER_REF_LIST,
     MANAGER_REF_LIST_SIZE,
+    MANAGER_END_UPDATE,
 } ManagerCmd_t;
 
 typedef enum {
@@ -105,6 +106,12 @@ typedef struct Track_s {
     int                   pending;
     int                   is_forced;
 } Track_t;
+
+static inline int manager_current_track_valid(const Track_t *tracks, int count, int current)
+{
+    return tracks && current >= 0 && current < count &&
+           !tracks[current].pending && tracks[current].Id >= 0;
+}
 
 typedef struct TrackDescription_s 
 {

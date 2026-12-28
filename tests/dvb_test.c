@@ -131,6 +131,7 @@ int32_t LinuxDvbBuffOpen(Context_t *context, char *type, int outfd, void *mtx)
 int32_t LinuxDvbBuffClose(Context_t *context) { (void)context; return 0; }
 int32_t LinuxDvbBuffFlush(Context_t *context) { (void)context; return 0; }
 int32_t LinuxDvbBuffResume(Context_t *context) { (void)context; return 0; }
+int32_t LinuxDvbBuffDrain(Context_t *context, const char *type) { (void)context; (void)type; return 0; }
 void WriterWakeUp(void) {}
 int32_t LinuxDvbBuffSetSize(const uint32_t size) { (void)size; return 0; }
 uint32_t LinuxDvbBuffGetSize(void) { return 0; }
@@ -443,7 +444,7 @@ static void hisilicon_no_clear(Context_t *context)
 int main(void)
 {
     Context_t context = {0};
-    PlaybackHandler_t playback = {.AVSync = 1};
+    PlaybackHandler_t playback = {.AVSync = 1, .isAudio = 1, .isVideo = 1};
     Manager_t audio = {.Command = audio_command};
     ManagerHandler_t managers = {.audio = &audio};
     succeed_at = 4;
@@ -487,11 +488,11 @@ int main(void)
     isBufferedOutput = true;
     videofd = 2;
     assert(!LinuxDvbSwitch(&context, "audio"));
-    assert(audio_flushes == 1 && resets == 2 && request_count == 5);
+    assert(audio_flushes == 1 && resets == 2 && request_count == 6);
     assert(requests[0] == AUDIO_STOP && requests[1] == AUDIO_CLEAR_BUFFER);
     assert(requests[2] == AUDIO_SET_BYPASS_MODE);
     assert(requests[3] == AUDIO_SET_AV_SYNC && arguments[3] == 1);
-    assert(requests[4] == AUDIO_PLAY);
+    assert(requests[4] == AUDIO_PLAY && requests[5] == AUDIO_CONTINUE);
     request_count = 0;
     assert(!LinuxDvbPlay(&context, "audio"));
     assert(request_count == 4 && requests[0] == AUDIO_SET_BYPASS_MODE);
@@ -517,8 +518,8 @@ int main(void)
     playback.isDash = playback.isSeeking = 1;
     request_count = 0;
     assert(!LinuxDvbSwitch(&context, "audio"));
-    assert(request_count == 5 && requests[3] == AUDIO_SET_AV_SYNC && arguments[3] == 1);
-    assert(requests[4] == AUDIO_PLAY);
+    assert(request_count == 6 && requests[3] == AUDIO_SET_AV_SYNC && arguments[3] == 1);
+    assert(requests[4] == AUDIO_PLAY && requests[5] == AUDIO_CONTINUE);
     playback.isSeeking = 0;
     LINUXDVB_DEBUG_LEVEL = 10;
     request_count = 0;

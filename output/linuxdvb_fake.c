@@ -388,7 +388,7 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
 
 int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long int* pts)
 {
-    if (last_pts != 0 && VideoLeadOn())
+    if ((!context->playback->isDash || context->playback->isVideo) && last_pts != 0 && VideoLeadOn())
     {
         /* what the video decoder shows, behind what has been written */
         *pts = (unsigned long long int)VideoClockPosition();
@@ -411,8 +411,21 @@ int LinuxDvbGetFrameCount(Context_t  *context __attribute__((unused)), unsigned 
 
 int LinuxDvbSwitch(Context_t  *context, char *type) 
 {
-
-    return cERR_LINUXDVB_NO_ERROR;
+    char *encoding = NULL;
+    Manager_t *manager = !strcmp(type, "video") ? context->manager->video : context->manager->audio;
+    Writer_t *writer;
+    int ret;
+    if (manager->Command(context, MANAGER_GETENCODING, &encoding) < 0 || !encoding)
+        return cERR_LINUXDVB_ERROR;
+    writer = getWriter(encoding);
+    free(encoding);
+    if (!writer)
+    {
+        linuxdvb_err("no writer for output switch\n");
+        return cERR_LINUXDVB_ERROR;
+    }
+    ret = writer->reset ? writer->reset() : 0;
+    return ret;
 }
 
 /* the DD+ restart of linuxdvb_mipsel.c is never due here */
@@ -700,6 +713,12 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         *((unsigned long long int*)argument) = (unsigned long long int)pts;
         break;
     }
+    case OUTPUT_DRAIN: {
+        ret = isBufferedOutput ? LinuxDvbBuffDrain(context, argument) : 0;
+        break;
+    }
+    case OUTPUT_SUSPEND_MEDIA:
+        break;
     case OUTPUT_SWITCH: {
         ret = LinuxDvbSwitch(context, (char*)argument);
         break;

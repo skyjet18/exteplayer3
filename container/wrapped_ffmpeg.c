@@ -84,7 +84,8 @@ typedef struct CodecCtxStoreItem_s {
     uint32_t cAVIdx;
     int id;
     AVCodecContext *avCodecCtx;
-    void *next;
+    AVCodecParameters *parameters;
+    struct CodecCtxStoreItem_s *next;
 } CodecCtxStoreItem_t;
 
 static CodecCtxStoreItem_t *g_codecCtxStoreListHead = NULL;
@@ -109,12 +110,14 @@ void free_all_stored_avcodec_context()
     {
         CodecCtxStoreItem_t *ptr = g_codecCtxStoreListHead->next;
         avcodec_free_context(&g_codecCtxStoreListHead->avCodecCtx);
+        avcodec_parameters_free(&g_codecCtxStoreListHead->parameters);
         free(g_codecCtxStoreListHead);
         g_codecCtxStoreListHead = ptr;
     }
 }
 
-int store_avcodec_context(AVCodecContext *avCodecCtx, uint32_t cAVIdx, int id)
+int store_avcodec_context(AVCodecContext *avCodecCtx, uint32_t cAVIdx, int id,
+                         const AVCodecParameters *parameters)
 {
     CodecCtxStoreItem_t *ptr = malloc(sizeof(CodecCtxStoreItem_t));
     if (!ptr)
@@ -123,6 +126,16 @@ int store_avcodec_context(AVCodecContext *avCodecCtx, uint32_t cAVIdx, int id)
     }
     
     memset(ptr, 0x00, sizeof(CodecCtxStoreItem_t));
+    if (parameters)
+    {
+        ptr->parameters = avcodec_parameters_alloc();
+        if (!ptr->parameters || avcodec_parameters_copy(ptr->parameters, parameters) < 0)
+        {
+            avcodec_parameters_free(&ptr->parameters);
+            free(ptr);
+            return -1;
+        }
+    }
     ptr->cAVIdx = cAVIdx;
     ptr->id = id;
     ptr->avCodecCtx = avCodecCtx;
@@ -142,6 +155,26 @@ static AVCodecContext *wrapped_avcodec_get_context(uint32_t cAVIdx, AVStream *st
 #if (LIBAVFORMAT_VERSION_MAJOR > 57) || ((LIBAVFORMAT_VERSION_MAJOR == 57) && (LIBAVFORMAT_VERSION_MINOR > 32))
     /* AVStream.id need not be unique (FLV: 0 for every stream), the index is */
     AVCodecContext *avCodecCtx = restore_avcodec_context(cAVIdx, stream->index);
+    if (avCodecCtx && av_dict_get(stream->metadata, "dash_generation", NULL, 0))
+    {
+        CodecCtxStoreItem_t **link = &g_codecCtxStoreListHead;
+        while (*link)
+        {
+            CodecCtxStoreItem_t *item = *link;
+            if (item->avCodecCtx == avCodecCtx)
+            {
+                if (dash_configuration_equal(item->parameters, stream->codecpar))
+                    break;
+                *link = item->next;
+                avcodec_free_context(&item->avCodecCtx);
+                avcodec_parameters_free(&item->parameters);
+                free(item);
+                avCodecCtx = NULL;
+                break;
+            }
+            link = &item->next;
+        }
+    }
     if (!avCodecCtx)
     {
         avCodecCtx = avcodec_alloc_context3(NULL);
@@ -163,7 +196,9 @@ static AVCodecContext *wrapped_avcodec_get_context(uint32_t cAVIdx, AVStream *st
         avCodecCtx->pkt_timebase = stream->time_base;
 #endif
         /* only a stored context is found again, flushed and freed */
-        if (store_avcodec_context(avCodecCtx, cAVIdx, stream->index) < 0)
+        if (store_avcodec_context(avCodecCtx, cAVIdx, stream->index,
+                                 av_dict_get(stream->metadata, "dash_generation", NULL, 0) ?
+                                 stream->codecpar : NULL) < 0)
         {
             ffmpeg_err("storing the context for stream %d failed\n", (int)stream->id);
             avcodec_free_context(&avCodecCtx);

@@ -117,6 +117,32 @@ static pthread_mutex_t seek_mutex = PTHREAD_MUTEX_INITIALIZER;
 typedef int32_t (*UpdateTracksFn)(Context_t *context, char *filename, int32_t initial, int32_t wait);
 static UpdateTracksFn tracksUpdatePending = NULL;
 static UpdateTracksFn lateAudioUpdate = NULL;
+typedef struct AudioTranscoder AudioTranscoder_t;
+typedef int32_t (*DashUpdateFn)(Context_t *, uint32_t, int, int *, AudioTranscoder_t *);
+static DashUpdateFn dashTracksUpdate;
+static int tracksGeneration;
+static char *dashAudioLanguage, *dashAudioRole;
+static int dashAudioPreferredIndex = -1;
+static int dashAudioPreferencePending = -1;
+typedef struct {
+    AVCodecParameters *video, *audio;
+    int videoId, audioId;
+    int64_t catalog;
+    void *stamp;
+    int initialized;
+} DashPlaybackState;
+static DashPlaybackState dashPlayback[IPTV_AV_CONTEXT_MAX_NUM];
+static int dash_configuration_equal(const AVCodecParameters *, const AVCodecParameters *);
+
+int container_ffmpeg_tracks_generation(void)
+{
+    return __atomic_load_n(&tracksGeneration, __ATOMIC_ACQUIRE);
+}
+
+void container_ffmpeg_audio_preference(int32_t id)
+{
+    __atomic_store_n(&dashAudioPreferencePending, id, __ATOMIC_RELEASE);
+}
 
 static pthread_t PlayThread;
 /* 1 from before pthread_create() of the play thread until the thread clears
@@ -783,10 +809,17 @@ void h264_resolution_limit_set(int32_t width, int32_t height)
     g_h264_max_height = height;
 }
 
+static int dash_stream_available(const AVStream *stream)
+{
+    AVDictionaryEntry *available = av_dict_get(stream->metadata, "dash_available", NULL, 0);
+    AVDictionaryEntry *failed = av_dict_get(stream->metadata, "ep3_unplayable", NULL, 0);
+    return (!available || !strcmp(available->value, "1")) && !failed;
+}
+
 static int video_allowed(AVStream *stream)
 {
     AVCodecParameters *par = get_codecpar(stream);
-    return par->codec_type == AVMEDIA_TYPE_VIDEO &&
+    return dash_stream_available(stream) && par->codec_type == AVMEDIA_TYPE_VIDEO &&
            !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
            (par->codec_id != AV_CODEC_ID_H264 ||
             ((!g_h264_max_width || par->width <= g_h264_max_width) &&
@@ -1004,6 +1037,60 @@ static const char *lang_base(const char *lang)
 static int lang_equal(const char *a, const char *b)
 {
     return !strcasecmp(lang_base(a), lang_base(b));
+}
+
+static int dash_audio_preference(const AVStream *stream)
+{
+    AVDictionaryEntry *language = av_dict_get(stream->metadata, "language", NULL, 0);
+    AVDictionaryEntry *role = av_dict_get(stream->metadata, "role", NULL, 0);
+    char *new_language = av_strdup(language ? language->value : "und");
+    char *new_role = av_strdup(role ? role->value : "");
+    if (!new_language || !new_role)
+    {
+        av_free(new_language);
+        av_free(new_role);
+        ffmpeg_err("allocating DASH audio preference failed\n");
+        return -1;
+    }
+    av_free(dashAudioLanguage);
+    av_free(dashAudioRole);
+    dashAudioLanguage = new_language;
+    dashAudioRole = new_role;
+    dashAudioPreferredIndex = stream->index;
+    return 0;
+}
+
+static int dash_preferred_audio(Track_t *tracks, int count, int fallback)
+{
+    int best = -1, rank = -1, i;
+    for (i = 0; i < count; i++)
+    {
+        AVDictionaryEntry *role;
+        int candidate;
+        AVStream *stream = tracks[i].stream;
+        if (tracks[i].pending || tracks[i].Id < 0 || !stream)
+            continue;
+        role = av_dict_get(stream->metadata, "role", NULL, 0);
+        candidate = dashAudioLanguage && lang_equal(tracks[i].Name, dashAudioLanguage) ? 4 : 0;
+        if (candidate && !strcmp(role ? role->value : "", dashAudioRole ? dashAudioRole : ""))
+        {
+            candidate++;
+            if (stream->index == dashAudioPreferredIndex)
+                candidate++;
+        }
+        if (!candidate && (stream->disposition & AV_DISPOSITION_DEFAULT))
+            candidate = 3;
+        if (!candidate && fallback >= 0 && fallback < count &&
+            lang_equal(tracks[i].Name, tracks[fallback].Name))
+            candidate = 2;
+        if (best < 0 || candidate > rank ||
+            (candidate == rank && dash_audio_compare(&tracks[i], &tracks[best]) > 0))
+        {
+            best = i;
+            rank = candidate;
+        }
+    }
+    return best < 0 ? fallback : best;
 }
 
 /* MPEG-DASH exports every audio representation as a stream of its own, in
@@ -2853,6 +2940,26 @@ static void audio_live_header_channels(int32_t track_id, AVStream *stream, const
         audio_live_frame(track_id, (int)channels);
 }
 
+static void audio_live_reset(void)
+{
+    pthread_mutex_lock(&audio_live_mutex);
+    audio_live_track_id = -1;
+    audio_live_channels = 0;
+    audio_live_rate = 0;
+    audio_live_atmos = -1;
+    audio_live_atmos_pos = 0;
+    audio_live_atmos_neg = 0;
+    memset(&audio_live_stream, 0, sizeof(audio_live_stream));
+    audio_live_pending_head = 0;
+    audio_live_pending_count = 0;
+    audio_live_played = (AudioLiveState_t){ INVALID_PTS_VALUE, -1, 0, 0, -1, { 0 } };
+    ++audio_live_gen;
+    ++audio_live_change_gen;
+    pthread_mutex_unlock(&audio_live_mutex);
+    audio_header_candidate = 0;
+    audio_header_count = 0;
+}
+
 /* Called for every packet of the audio track that plays. */
 static void audio_live_packet(int32_t track_id, AVStream *stream, const uint8_t *data, size_t size)
 {
@@ -3809,7 +3916,7 @@ int32_t audio_transcode_caps(void)
 #endif
 }
 
-typedef struct
+struct AudioTranscoder
 {
     AVCodecContext *encoder;
     SwrContext *swr;
@@ -3830,7 +3937,9 @@ typedef struct
     /* AAC: the packet with its ADTS header */
     uint8_t *adts;
     unsigned int adts_size;
-} AudioTranscoder_t;
+    int64_t last_output_pts;
+    int have_output_pts;
+};
 
 /* HE-AAC that says so: by the profile the demuxer or the parser found, or
  * by SBR/PS in the AudioSpecificConfig. A stream that brings SBR without
@@ -3906,13 +4015,35 @@ static int AudioTranscoderTarget(AVStream *stream, const char *encoding)
     return target ? (target & audio_transcode_caps()) : 0;
 }
 
+static int AudioTranscoderDashAAC(Context_t *context, AVStream *stream, const char *encoding)
+{
+    const char *dash_aac = getenv("EP3_DASH_HISI_AAC_EAC3");
+    return !pcm_audio_export_enabled && context->playback->isDash &&
+           GetSTBType() == STB_HISILICON && dash_aac && !strcmp(dash_aac, "1") &&
+           (get_codecpar(stream)->codec_id == AV_CODEC_ID_AAC ||
+            get_codecpar(stream)->codec_id == AV_CODEC_ID_AAC_LATM) &&
+           (!strcmp(encoding, "A_AAC") || !strcmp(encoding, "A_AAC_LATM"));
+}
+
 /* Marks the track for transcoding and opens its decoder.
  * 0: the track is played as without the option. */
-static int AudioTranscoderSetupTrack(Track_t *track, uint32_t avIdx, AVStream *stream, const char *encoding)
+static int AudioTranscoderSetupTrack(Context_t *context, Track_t *track, uint32_t avIdx,
+                                     AVStream *stream, const char *encoding)
 {
     int target = AudioTranscoderTarget(stream, encoding);
     const AVCodec *codec;
     AVCodecContext *c;
+    int normalize = AudioTranscoderDashAAC(context, stream, encoding);
+
+    if (normalize)
+    {
+        if (!(audio_transcode_caps() & AUDIO_XCODE_EAC3))
+        {
+            ffmpeg_err("AAC-to-E-AC-3 DASH transcoding requested but encoder unavailable\n");
+            return -1;
+        }
+        target = AUDIO_XCODE_EAC3;
+    }
 
     if (!target)
         return 0;
@@ -3921,6 +4052,11 @@ static int AudioTranscoderSetupTrack(Track_t *track, uint32_t avIdx, AVStream *s
     c = codec ? wrapped_avcodec_get_context(avIdx, stream) : NULL;
     if (!c || (!avcodec_is_open(c) && avcodec_open2(c, codec, NULL) < 0))
     {
+        if (normalize)
+        {
+            ffmpeg_err("AAC-to-E-AC-3 DASH transcoding requested but decoder unavailable\n");
+            return -1;
+        }
         ffmpeg_err("no decoder to transcode audio stream %d, it is played as it is\n", track->Id);
         return 0;
     }
@@ -4035,6 +4171,7 @@ static void AudioTranscoderClose(AudioTranscoder_t *state)
     state->stream = NULL;
     state->target = 0;
     state->failed = 0;
+    state->have_output_pts = 0;
 }
 
 static int AudioTranscoderInit(AudioTranscoder_t *state, const AVFrame *in)
@@ -4143,7 +4280,7 @@ static int AudioTranscoderInit(AudioTranscoder_t *state, const AVFrame *in)
 }
 
 /* writes one packet of the encoder */
-static void AudioTranscoderWrite(AudioTranscoder_t *state, Context_t *context)
+static int AudioTranscoderWrite(AudioTranscoder_t *state, Context_t *context)
 {
     AVPacket *packet = state->packet;
     AudioVideoOut_t out;
@@ -4164,7 +4301,7 @@ static void AudioTranscoderWrite(AudioTranscoder_t *state, Context_t *context)
         av_fast_malloc(&state->adts, &state->adts_size, len);
         /* 13 bits for the length of the frame */
         if (!state->adts || len > 0x1FFF)
-            return;
+            return -1;
         AudioTranscoderAdtsHeader(state->adts, aac_get_sample_rate_index(state->encoder->sample_rate),
                                   get_chan_config(state->out_channels), len);
         memcpy(state->adts + AAC_HEADER_LENGTH, packet->data, packet->size);
@@ -4174,7 +4311,15 @@ static void AudioTranscoderWrite(AudioTranscoder_t *state, Context_t *context)
     if (!context->playback->BackWard && Write(context->output->audio->Write, context, &out, pts) < 0)
     {
         ffmpeg_err("(transcoded) writing data to audio device failed\n");
+        return -1;
     }
+    else if (!context->playback->BackWard && pts != (int64_t)INVALID_PTS_VALUE &&
+             (!g_checkStamp || __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST) == g_readStamp))
+    {
+        state->last_output_pts = pts;
+        state->have_output_pts = 1;
+    }
+    return 0;
 }
 
 /* encodes the full frames of the FIFO */
@@ -4212,13 +4357,78 @@ static int AudioTranscoderEncode(AudioTranscoder_t *state, Context_t *context)
         state->sent += enc->frame_size;
         while ((ret = avcodec_receive_packet(enc, state->packet)) >= 0)
         {
-            AudioTranscoderWrite(state, context);
+            int write_ret = AudioTranscoderWrite(state, context);
             av_packet_unref(state->packet);
+            if (write_ret < 0)
+                return -1;
         }
         if (ret == AVERROR(EAGAIN))
             ret = 0;
     }
     return ret < 0 ? -1 : 0;
+}
+
+static int AudioTranscoderDrain(AudioTranscoder_t *state, Context_t *context)
+{
+    AVCodecContext *enc = state->encoder;
+    uint8_t **samples = NULL;
+    int64_t end_samples;
+    int count, ret;
+
+    if (!enc || !state->swr || !state->fifo)
+        return 0;
+
+    do
+    {
+        count = swr_get_out_samples(state->swr, 0);
+        if (count < 0)
+            return -1;
+        if (!count)
+            count = 1;
+        ret = av_samples_alloc_array_and_samples(&samples, NULL, state->out_channels,
+                                                 count, enc->sample_fmt, 0);
+        if (ret < 0)
+            return -1;
+        ret = swr_convert(state->swr, samples, count, NULL, 0);
+        if (ret > 0 && av_audio_fifo_write(state->fifo, (void **)samples, ret) < ret)
+            ret = -1;
+        av_freep(&samples[0]);
+        av_freep(&samples);
+        if (ret < 0)
+            return -1;
+    } while (ret > 0);
+
+    end_samples = state->sent + av_audio_fifo_size(state->fifo);
+    ffmpeg_printf(10, "DASH audio transcoder drain: submitted=%"PRId64" buffered=%d samples\n",
+                  state->sent, av_audio_fifo_size(state->fifo));
+    count = av_audio_fifo_size(state->fifo) % enc->frame_size;
+    if (count)
+    {
+        count = enc->frame_size - count;
+        ret = av_samples_alloc_array_and_samples(&samples, NULL, state->out_channels,
+                                                 count, enc->sample_fmt, 0);
+        if (ret < 0)
+            return -1;
+        ret = av_samples_set_silence(samples, 0, count, state->out_channels, enc->sample_fmt);
+        if (ret >= 0 && av_audio_fifo_write(state->fifo, (void **)samples, count) < count)
+            ret = -1;
+        av_freep(&samples[0]);
+        av_freep(&samples);
+        if (ret < 0)
+            return -1;
+    }
+    if (AudioTranscoderEncode(state, context) < 0 || avcodec_send_frame(enc, NULL) < 0)
+        return -1;
+    while ((ret = avcodec_receive_packet(enc, state->packet)) >= 0)
+    {
+        int write_ret = 0;
+        if (state->packet->pts == AV_NOPTS_VALUE || state->packet->pts < end_samples)
+            write_ret = AudioTranscoderWrite(state, context);
+        av_packet_unref(state->packet);
+        if (write_ret < 0)
+            return -1;
+    }
+    return ret == AVERROR_EOF ? 0 : -1;
 }
 
 /* Takes one decoded frame of the track. The container mutex is released
@@ -4362,6 +4572,7 @@ static void FFMPEGThread(Context_t *context)
     AVPacket   packet;
     int64_t currentVideoPts = -1;
     int64_t currentAudioPts = -1;
+    int dashWaitVideoKey = 0;
     int64_t lastVideoWriteUs = 0;
     const AVStream *lastAudioStream = NULL;
     uint32_t lastAudioContextIdx = 0;
@@ -4754,6 +4965,16 @@ static void FFMPEGThread(Context_t *context)
 #endif
         }
 
+        /* Period changes can discard paused output; do not read ahead into
+         * more periods until playback resumes. Queued seeks are handled above. */
+        if (context->playback->isDash && context->playback->isPaused)
+        {
+            releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+            reset_finish_timeout();
+            usleep(10000);
+            continue;
+        }
+
 #ifdef HAVE_KEYFRAME_TRICK
         if (trickHold)
         {
@@ -4948,6 +5169,31 @@ static void FFMPEGThread(Context_t *context)
             readStallActiveMs = 0;
         }
 
+        if (!isWaitingForFinish && dashTracksUpdate)
+        {
+            int changes = 0;
+            if (dashTracksUpdate(context, cAVIdx, 0, &changes, &audioTranscoder) < 0)
+            {
+                wrapped_packet_unref(&packet);
+                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                if (context->playback->isSeeking && !PlaybackDieNow(0))
+                    continue;
+                context->playback->isPlaying = 0;
+                break;
+            }
+            if (changes & 1)
+            {
+                restart_audio_resampling = 1;
+                AudioTranscoderClose(&audioTranscoder);
+                currentAudioPts = -1;
+                aac_pts_dejitter_reset(&aacPtsDejitter);
+            }
+            if (changes & 2)
+            {
+                dashWaitVideoKey = 1;
+                currentVideoPts = -1;
+            }
+        }
         if (!isWaitingForFinish && ffmpegStatus == 0 &&
             drm_key_check_packet(context, cAVIdx, &packet))
         {
@@ -5088,6 +5334,13 @@ static void FFMPEGThread(Context_t *context)
             if (packet_matches_track(videoTrack, cAVIdx,
                                      avContextTab[cAVIdx]->streams[packet.stream_index]))
             {
+                if (dashWaitVideoKey && !(packet.flags & AV_PKT_FLAG_KEY))
+                {
+                    wrapped_packet_unref(&packet);
+                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                    continue;
+                }
+                dashWaitVideoKey = 0;
                 bitrate_bytes_add(&bitrate_video_bytes, &bitrate_have_video, &bitratePlayed[0], packet.size);
                 hevc_hdr_update(context, avContextTab[cAVIdx]->streams[packet.stream_index], &packet);
                 video_live_packet(context, videoTrack, avContextTab[cAVIdx]->streams[packet.stream_index]);
@@ -7511,13 +7764,24 @@ int32_t container_ffmpeg_init(Context_t *context, PlayFiles_t *playFilesNames)
 #define UPDATE_TRACKS_WAIT_MS 200
 
 static int32_t update_tracks(Context_t *context, char *filename, int32_t initial, int32_t wait);
+static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int *changes,
+                           AudioTranscoder_t *transcoder);
 
 int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32_t initial)
 {
     int32_t ret = update_tracks(context, filename, initial, initial);
     if (initial)
+    {
         lateAudioUpdate = !ret && avContextTab[0] && is_hls_input(avContextTab[0]) &&
                           !context->playback->isAudio ? update_tracks : NULL;
+        dashTracksUpdate = !ret ? dash_update : NULL;
+        if (!ret && avContextTab[0] && avContextTab[0]->iformat &&
+            !strcmp(avContextTab[0]->iformat->name, "dash"))
+        {
+            int changes = 0;
+            ret = dash_update(context, 0, 1, &changes, NULL);
+        }
+    }
     return ret;
 }
 
@@ -7525,6 +7789,7 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
 {
     Track_t *currAudioTrack = NULL;
     Track_t *currSubtitleTrack = NULL;
+    Track_t savedDashAudio = {.Id = -1}, savedDashVideo = {.Id = -1};
     uint32_t addedVideoTracksCount = 0;
 
     if (terminating)
@@ -7532,11 +7797,12 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
         return cERR_CONTAINER_FFMPEG_NO_ERROR;
     }
 
-    if (wait)
+    /* A negative wait means the play thread already owns the lock. */
+    if (wait > 0)
     {
         getMutex_wr(__FILE__, __FUNCTION__,__LINE__);
     }
-    else
+    else if (wait == 0)
     {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -7564,6 +7830,25 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
         context->manager->audio->Command(context, MANAGER_GET_TRACK, &currAudioTrack);
     }
 
+    if (avContextTab[0] && avContextTab[0]->iformat &&
+        !strcmp(avContextTab[0]->iformat->name, "dash"))
+    {
+        Track_t *current = NULL;
+        if (currAudioTrack)
+        {
+            savedDashAudio.Id = currAudioTrack->Id;
+            savedDashAudio.pts = currAudioTrack->pts;
+            savedDashAudio.dts = currAudioTrack->dts;
+        }
+        context->manager->video->Command(context, MANAGER_GET_TRACK, &current);
+        if (current)
+        {
+            savedDashVideo.Id = current->Id;
+            savedDashVideo.pts = current->pts;
+            savedDashVideo.dts = current->dts;
+        }
+    }
+
     if (context->manager->video)
     {
         context->manager->video->Command(context, MANAGER_INIT_UPDATE, NULL);
@@ -7577,6 +7862,14 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
     if (context->manager->subtitle)
     {
         context->manager->subtitle->Command(context, MANAGER_INIT_UPDATE, NULL);
+    }
+
+    if (avContextTab[0] && avContextTab[0]->iformat &&
+        !strcmp(avContextTab[0]->iformat->name, "dash"))
+    {
+        context->manager->audio->Command(context, MANAGER_END_UPDATE, NULL);
+        context->manager->video->Command(context, MANAGER_END_UPDATE, NULL);
+        currAudioTrack = NULL;
     }
 
     ffmpeg_printf(20, "dump format\n");
@@ -7605,7 +7898,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
             if (!selected)
             {
                 ffmpeg_err("no playable program matches the selection and video limits\n");
-                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                if (wait >= 0)
+                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                 return cERR_CONTAINER_FFMPEG_STREAM;
             }
             stream_index = selected->stream_index;
@@ -7625,6 +7919,11 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
             int previous_id = stream->id;
             int32_t version = 0;
             char *encoding = NULL;
+            if (!dash_stream_available(stream))
+            {
+                stream->discard = AVDISCARD_ALL;
+                continue;
+            }
             if (get_codecpar(stream)->codec_type == AVMEDIA_TYPE_VIDEO &&
                 ((auto_dash && n != dash_video) ||
                  (g_sel_program_id <= 0 && !video_allowed(stream))))
@@ -7777,6 +8076,7 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                             if (addedVideoTracksCount == 0) /* at now we can handle only first video track */
                             {
                                 stream->discard = AVDISCARD_DEFAULT;
+                                context->manager->video->Command(context, MANAGER_SET, &track.Id);
                             }
                             addedVideoTracksCount += 1;
                         }
@@ -7823,7 +8123,14 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         track.duration = context_duration_ms(avContext);
                     }
 
-                    if (AudioTranscoderSetupTrack(&track, cAVIdx, stream, encoding))
+                    int transcode = AudioTranscoderSetupTrack(context, &track, cAVIdx, stream, encoding);
+                    if (transcode < 0)
+                    {
+                        if (wait >= 0)
+                            releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+                        return cERR_CONTAINER_FFMPEG_INIT;
+                    }
+                    if (transcode)
                     {
                         ffmpeg_printf(10, " Handle transcode = %d\n", track.transcode);
                     }
@@ -7834,7 +8141,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         if (!track.avCodecCtx && pcm_audio_export_enabled)
                         {
                             ffmpeg_err("cannot allocate software audio decoder for PCM export\n");
-                            releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                            if (wait >= 0)
+                                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                             return cERR_CONTAINER_FFMPEG_NOMEM;
                         }
                         if (track.avCodecCtx)
@@ -7855,7 +8163,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                                ffmpeg_err("AVCODEC__INIT__FAILED error[%d]\n", errorCode);
                                if (pcm_audio_export_enabled)
                                {
-                                   releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                                   if (wait >= 0)
+                                       releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                                    return cERR_CONTAINER_FFMPEG_INIT;
                                }
                             }
@@ -7873,7 +8182,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         if (!track.aacbuf)
                         {
                             ffmpeg_err("cannot allocate the AAC header\n");
-                            releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                            if (wait >= 0)
+                                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                             return cERR_CONTAINER_FFMPEG_NOMEM;
                         }
                         memcpy(track.aacbuf, marker, track.aacbuflen);
@@ -7896,7 +8206,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                             if (!track.aacbuf)
                             {
                                 ffmpeg_err("cannot allocate the AAC header\n");
-                                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                                if (wait >= 0)
+                                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                                 return cERR_CONTAINER_FFMPEG_NOMEM;
                             }
                             memcpy(track.aacbuf, marker, track.aacbuflen);
@@ -7962,7 +8273,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                                 if (!track.aacbuf)
                                 {
                                     ffmpeg_err("cannot allocate the AAC header\n");
-                                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                                    if (wait >= 0)
+                                        releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                                     return cERR_CONTAINER_FFMPEG_NOMEM;
                                 }
 
@@ -7982,7 +8294,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                                 if (!track.aacbuf)
                                 {
                                     ffmpeg_err("cannot allocate the AAC header\n");
-                                    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                                    if (wait >= 0)
+                                        releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                                     return cERR_CONTAINER_FFMPEG_NOMEM;
                                 }
                             }
@@ -8045,7 +8358,8 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         if (!track.aacbuf)
                         {
                             ffmpeg_err("cannot allocate the AAC header\n");
-                            releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                            if (wait >= 0)
+                                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
                             return cERR_CONTAINER_FFMPEG_NOMEM;
                         }
                         memset (track.aacbuf, 0, track.aacbuflen);
@@ -8260,20 +8574,412 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
             {
                 selTrackIdx = select_dash_audio(Tracks, TrackCount, selTrackIdx);
             }
+            if (avContextTab[0] && avContextTab[0]->iformat &&
+                !strcmp(avContextTab[0]->iformat->name, "dash") && dashAudioLanguage)
+                selTrackIdx = dash_preferred_audio(Tracks, TrackCount, selTrackIdx);
 
             if (selTrackIdx > -1)
             {
                 ((AVStream*)Tracks[selTrackIdx].stream)->discard = AVDISCARD_DEFAULT;
-                if (!currAudioTrack || currAudioTrack->Id != Tracks[selTrackIdx].Id )
+                context->manager->audio->Command(context, MANAGER_SET, &Tracks[selTrackIdx].Id);
+                if (avContextTab[0] && avContextTab[0]->iformat &&
+                    !strcmp(avContextTab[0]->iformat->name, "dash") && !dashAudioLanguage &&
+                    dash_audio_preference(Tracks[selTrackIdx].stream) < 0)
                 {
-                    context->manager->audio->Command(context, MANAGER_SET, &Tracks[selTrackIdx].Id);
+                    if (wait >= 0)
+                        releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                    return cERR_CONTAINER_FFMPEG_NOMEM;
                 }
+            }
+            else
+            {
+                int none = -1;
+                context->manager->audio->Command(context, MANAGER_SET, &none);
             }
         }
     }
 
-    releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+    if (avContextTab[0] && avContextTab[0]->iformat &&
+        !strcmp(avContextTab[0]->iformat->name, "dash"))
+    {
+        Track_t *selected = NULL;
+        context->manager->audio->Command(context, MANAGER_END_UPDATE, NULL);
+        context->manager->video->Command(context, MANAGER_END_UPDATE, NULL);
+        context->manager->audio->Command(context, MANAGER_GET_TRACK, &selected);
+        if (selected && selected->Id == savedDashAudio.Id)
+        {
+            selected->pts = savedDashAudio.pts;
+            selected->dts = savedDashAudio.dts;
+        }
+        context->playback->isAudio = selected != NULL;
+        context->manager->video->Command(context, MANAGER_GET_TRACK, &selected);
+        if (selected && selected->Id == savedDashVideo.Id)
+        {
+            selected->pts = savedDashVideo.pts;
+            selected->dts = savedDashVideo.dts;
+        }
+        context->playback->isVideo = selected != NULL;
+        if (!selected)
+        {
+            int none = -1;
+            context->manager->video->Command(context, MANAGER_SET, &none);
+        }
+    }
+    if (wait >= 0)
+        releaseMutex(__FILE__, __FUNCTION__,__LINE__);
     return cERR_CONTAINER_FFMPEG_NO_ERROR;
+}
+
+static int dash_configuration_equal(const AVCodecParameters *a, const AVCodecParameters *b)
+{
+    if (!a || !b)
+        return a == b;
+    if (a->codec_id != b->codec_id || a->codec_type != b->codec_type || a->codec_tag != b->codec_tag ||
+        a->format != b->format || a->profile != b->profile || a->level != b->level ||
+        a->width != b->width || a->height != b->height ||
+        a->bits_per_raw_sample != b->bits_per_raw_sample ||
+        a->bits_per_coded_sample != b->bits_per_coded_sample || a->block_align != b->block_align ||
+        a->frame_size != b->frame_size ||
+        a->sample_rate != b->sample_rate || a->extradata_size != b->extradata_size ||
+        (a->extradata_size && memcmp(a->extradata, b->extradata, a->extradata_size)))
+        return 0;
+#if HAVE_CH_LAYOUT
+    return !av_channel_layout_compare(&a->ch_layout, &b->ch_layout);
+#else
+    return a->channels == b->channels && a->channel_layout == b->channel_layout;
+#endif
+}
+
+static int dash_snapshot(AVCodecParameters **saved, const Track_t *track)
+{
+    if (!track)
+    {
+        avcodec_parameters_free(saved);
+        return 0;
+    }
+    if (!*saved)
+        *saved = avcodec_parameters_alloc();
+    if (!*saved || avcodec_parameters_copy(*saved, get_codecpar(track->stream)) < 0)
+    {
+        ffmpeg_err("saving DASH codec configuration failed\n");
+        return -1;
+    }
+    return 0;
+}
+
+static void dash_media_error(const char *type, const char *reason, const AVStream *stream)
+{
+    int codec = stream ? (int)get_codecpar((AVStream *)stream)->codec_id : AV_CODEC_ID_NONE;
+    ffmpeg_err("DASH %s: %s (codec %d)\n", type, reason, codec);
+    E2iSendMsg("{\"media_error\":{\"type\":\"%s\",\"reason\":\"%s\",\"codec\":%d}}\n",
+              type, reason, codec);
+}
+
+static int dash_output_change(Context_t *context, Output_t *output, const char *type, int existed)
+{
+    if (!output || output->Command(context, OUTPUT_OPEN, (void *)type) < 0)
+        return -1;
+    return output->Command(context, existed ? OUTPUT_SWITCH : OUTPUT_PLAY, (void *)type);
+}
+
+static int dash_output_select(Context_t *context, Output_t *output, Manager_t *manager,
+                              const char *type, int existed, Track_t **track)
+{
+    while (*track)
+    {
+        AVStream *stream = (*track)->stream;
+        if (terminating || !context->playback->isPlaying || context->playback->isSeeking)
+            return -1;
+        if (!dash_stream_available(stream))
+        {
+            dash_media_error(type, "track_reconciliation_failed", stream);
+            return -1;
+        }
+        if (dash_output_change(context, output, type, existed) >= 0)
+            return 0;
+        dash_media_error(type, "decoder_reconfiguration_failed", stream);
+        if (av_dict_set(&stream->metadata, "ep3_unplayable", "1", 0) < 0)
+            return cERR_CONTAINER_FFMPEG_NOMEM;
+        stream->discard = AVDISCARD_ALL;
+        if (update_tracks(context, context->playback->uri, 0, -1) < 0)
+            return cERR_CONTAINER_FFMPEG_STREAM;
+        manager->Command(context, MANAGER_GET_TRACK, track);
+        existed = 1;
+    }
+    return 0;
+}
+
+static int dash_output_boundary(Context_t *context, const Track_t *video, const Track_t *audio)
+{
+    const Track_t *track = video ? video : audio;
+    Output_t *output = video ? context->output->video : context->output->audio;
+    int64_t last_progress = av_gettime_relative();
+    uint64_t last_pts = 0;
+    int have_pts = 0;
+    uint64_t pts = 0;
+    void *stamp = context->playback->stamp;
+    if (!track || track->pts <= 4500 || context->playback->isPaused)
+        return 0;
+    while (context->playback->isPlaying && !context->playback->isSeeking &&
+           context->playback->stamp == stamp)
+    {
+        if (context->playback->isPaused)
+            return 0;
+        if (!output || output->Command(context, OUTPUT_PTS, &pts) < 0)
+        {
+            dash_media_error("playback", "decoder_clock_failed", NULL);
+            return -1;
+        }
+        if (!video && LinuxDvbDiag)
+        {
+            LinuxDvbDiag_t diag;
+            LinuxDvbDiag(&diag);
+            if (diag.audioPts > 0)
+                pts = diag.audioPts;
+        }
+        if (pts_clock_difference((int64_t)pts, track->pts) >= (video ? -4500 : -9000))
+            return 0;
+        if (!have_pts || pts_clock_difference((int64_t)pts, (int64_t)last_pts) > 0)
+        {
+            have_pts = 1;
+            last_pts = pts;
+            last_progress = av_gettime_relative();
+        }
+        else if (video && audio && audio->pts > 9000 && pts && LinuxDvbDiag &&
+                 av_gettime_relative() - last_progress >= 2000000 &&
+                 pts_clock_difference((int64_t)pts, track->pts) >= -45000)
+        {
+            LinuxDvbDiag_t diag;
+            LinuxDvbDiag(&diag);
+            if (diag.videoPts == (int64_t)pts && diag.audioPts > 0 &&
+                pts_clock_difference(diag.audioPts, audio->pts) >= -9000)
+            {
+                ffmpeg_err("DASH decoder boundary stalled %"PRId64
+                           " ms before the last video timestamp; restarting decoder\n",
+                           -pts_clock_difference((int64_t)pts, track->pts) / 90);
+                E2iSendMsg("{\"media_warning\":{\"type\":\"video\","
+                          "\"reason\":\"decoder_boundary_stalled\"}}\n");
+                return 0;
+            }
+        }
+        if (av_gettime_relative() - last_progress >= 10000000)
+        {
+            LinuxDvbDiag_t diag;
+            memset(&diag, 0, sizeof(diag));
+            if (LinuxDvbDiag)
+                LinuxDvbDiag(&diag);
+            ffmpeg_err("DASH decoder boundary timeout: target=%"PRId64" clock=%"PRIu64"\n",
+                       (int64_t)track->pts, pts);
+            ffmpeg_err("DASH decoder clocks: video=%"PRId64" audio=%"PRId64"\n",
+                       diag.videoPts, diag.audioPts);
+            dash_media_error("playback", "decoder_boundary_timeout", NULL);
+            return -1;
+        }
+        usleep(10000);
+    }
+    return -1;
+}
+
+static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int *changes,
+                           AudioTranscoder_t *transcoder)
+{
+    DashPlaybackState *state = &dashPlayback[avIdx];
+    AVFormatContext *av = avContextTab[avIdx];
+    Track_t *video = NULL, *audio = NULL;
+    Track_t old_video = {0}, old_audio = {0};
+    AVDictionaryEntry *generation;
+    int64_t catalog = 0;
+    void *stamp = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
+    int output_reset = state->initialized && state->stamp != stamp;
+    int audio_changed, video_changed, catalog_changed, ret;
+    unsigned int i;
+
+    *changes = 0;
+    if (!av || !av->iformat || strcmp(av->iformat->name, "dash"))
+        return 0;
+    generation = av_dict_get(av->metadata, "dash_catalog_generation", NULL, 0);
+    if (generation)
+    {
+        char *end;
+        errno = 0;
+        catalog = strtoll(generation->value, &end, 10);
+        if (errno || *end || catalog < 0)
+        {
+            ffmpeg_err("invalid DASH catalog generation\n");
+            return -1;
+        }
+    }
+    context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
+    context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
+    if (output_reset)
+    {
+        /* Both decoder queues were cleared, even if their new period
+         * configurations arrive on different packets. */
+        if (video)
+            video->pts = video->dts = 0;
+        if (audio)
+            audio->pts = audio->dts = 0;
+    }
+    if (audio && __atomic_exchange_n(&dashAudioPreferencePending, -1, __ATOMIC_ACQ_REL) == audio->Id &&
+        dash_audio_preference(audio->stream) < 0)
+        return -1;
+    video_changed = state->initialized &&
+        (state->videoId != (video ? video->Id : -1) ||
+         !dash_configuration_equal(state->video, video ? get_codecpar(video->stream) : NULL) ||
+         (video && !dash_stream_available(video->stream)));
+    audio_changed = state->initialized &&
+        (state->audioId != (audio ? audio->Id : -1) ||
+         !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL) ||
+         (audio && !dash_stream_available(audio->stream)));
+    catalog_changed = state->initialized && catalog != state->catalog;
+    if (!initial && !catalog_changed && !video_changed && !audio_changed)
+    {
+        state->stamp = stamp;
+        return 0;
+    }
+    if (!initial)
+    {
+#if HAVE_AUDIO_XCODE
+        if (!output_reset && audio_changed && state->audio && transcoder &&
+            transcoder->encoder && transcoder->target == AUDIO_XCODE_EAC3 &&
+            (state->audio->codec_id == AV_CODEC_ID_AAC ||
+             state->audio->codec_id == AV_CODEC_ID_AAC_LATM) &&
+            GetSTBType() == STB_HISILICON)
+        {
+            if (AudioTranscoderDrain(transcoder, context) < 0)
+            {
+                ffmpeg_err("cannot drain AAC-to-E-AC-3 transcoder at DASH boundary\n");
+                dash_media_error("audio", "transcoder_drain_failed", NULL);
+                return -1;
+            }
+            stamp = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
+            output_reset = state->stamp != stamp;
+            context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
+            context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
+            if (output_reset)
+            {
+                if (video)
+                    video->pts = video->dts = 0;
+                if (audio)
+                    audio->pts = audio->dts = 0;
+            }
+            video_changed = state->videoId != (video ? video->Id : -1) ||
+                !dash_configuration_equal(state->video, video ? get_codecpar(video->stream) : NULL) ||
+                (video && !dash_stream_available(video->stream));
+            audio_changed = state->audioId != (audio ? audio->Id : -1) ||
+                !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL) ||
+                (audio && !dash_stream_available(audio->stream));
+            if (!audio_changed)
+                AudioTranscoderClose(transcoder);
+        }
+#endif
+        ffmpeg_printf(10, "DASH change: catalog=%d video=%d audio=%d reset=%d "
+                      "video_pts=%"PRId64" audio_pts=%"PRId64"\n",
+                      catalog_changed, video_changed, audio_changed, output_reset,
+                      video ? (int64_t)video->pts : -1, audio ? (int64_t)audio->pts : -1);
+        if (video)
+            old_video.pts = video->pts;
+        if (audio)
+        {
+            old_audio.pts = audio->pts;
+            if (audio->transcode)
+                old_audio.pts = transcoder && transcoder->stream == audio->stream &&
+                                transcoder->have_output_pts ? transcoder->last_output_pts : 0;
+        }
+        if (catalog_changed)
+            for (i = 0; i < av->nb_streams; i++)
+                if (av_dict_set(&av->streams[i]->metadata, "ep3_unplayable", NULL, 0) < 0)
+                    return cERR_CONTAINER_FFMPEG_NOMEM;
+        ret = update_tracks(context, context->playback->uri, 0, -1);
+        if (ret < 0)
+        {
+            dash_media_error("playback", "track_reconciliation_failed", NULL);
+            return ret;
+        }
+        context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
+        context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
+        video_changed = state->videoId != (video ? video->Id : -1) ||
+            !dash_configuration_equal(state->video, video ? get_codecpar(video->stream) : NULL);
+        audio_changed = state->audioId != (audio ? audio->Id : -1) ||
+            !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL);
+        if (!output_reset && state->video && video_changed &&
+            context->output->video->Command(context, OUTPUT_DRAIN, "video") < 0)
+            return -1;
+        if (!output_reset && state->audio && audio_changed &&
+            context->output->audio->Command(context, OUTPUT_DRAIN, "audio") < 0)
+            return -1;
+        if (!output_reset && (video_changed || audio_changed) &&
+            dash_output_boundary(context, state->video && video_changed ? &old_video : NULL,
+                                 state->audio ? &old_audio : NULL) < 0)
+            return -1;
+        if (video_changed)
+            video_live_reset();
+        if (audio_changed)
+            audio_live_reset();
+        if (video_changed)
+        {
+            *changes |= 2;
+            if (dash_output_select(context, context->output->video, context->manager->video,
+                                   "video", state->video != NULL, &video) < 0)
+                return -1;
+            if (video)
+                video->pts = video->dts = 0;
+            context->manager->video->Command(context, MANAGER_UPDATED_TRACK_INFO, NULL);
+        }
+        context->manager->audio->Command(context, MANAGER_GET_TRACK, &audio);
+        audio_changed = state->audioId != (audio ? audio->Id : -1) ||
+            !dash_configuration_equal(state->audio, audio ? get_codecpar(audio->stream) : NULL);
+        if (audio_changed)
+        {
+            *changes |= 1;
+            if (dash_output_select(context, context->output->audio, context->manager->audio,
+                                   "audio", state->audio != NULL, &audio) < 0)
+                return -1;
+            if (audio)
+                audio->pts = audio->dts = 0;
+        }
+        context->manager->video->Command(context, MANAGER_GET_TRACK, &video);
+        if (!video && state->video)
+        {
+            dash_media_error("video", "no_playable_track", NULL);
+            if (context->output->video->Command(context, OUTPUT_SUSPEND_MEDIA, "video") < 0)
+                dash_media_error("video", "decoder_suspend_failed", NULL);
+        }
+        if (!audio && state->audio)
+        {
+            dash_media_error("audio", "no_playable_track", NULL);
+            if (context->output->audio->Command(context, OUTPUT_SUSPEND_MEDIA, "audio") < 0)
+                dash_media_error("audio", "decoder_suspend_failed", NULL);
+        }
+        if (audio && (!!state->video != !!video || !!state->audio != !!audio) &&
+            context->output->audio->Command(context, OUTPUT_AVSYNC, "audio") < 0)
+        {
+            dash_media_error("audio", "decoder_sync_failed", audio->stream);
+            return -1;
+        }
+        __atomic_add_fetch(&tracksGeneration, 1, __ATOMIC_RELEASE);
+        E2iSendMsg("{\"tracks_changed\":{\"generation\":%d}}\n", container_ffmpeg_tracks_generation());
+    }
+    if (dash_snapshot(&state->video, video) < 0 || dash_snapshot(&state->audio, audio) < 0)
+        return -1;
+    if (initial && (!video || !audio))
+        for (i = 0; i < av->nb_streams; i++)
+            if (dash_stream_available(av->streams[i]) &&
+                ((!video && get_codecpar(av->streams[i])->codec_type == AVMEDIA_TYPE_VIDEO) ||
+                 (!audio && get_codecpar(av->streams[i])->codec_type == AVMEDIA_TYPE_AUDIO)))
+                dash_media_error(get_codecpar(av->streams[i])->codec_type == AVMEDIA_TYPE_VIDEO ?
+                                 "video" : "audio", "no_playable_track", av->streams[i]);
+    state->videoId = video ? video->Id : -1;
+    state->audioId = audio ? audio->Id : -1;
+    state->catalog = catalog;
+    state->stamp = stamp;
+    state->initialized = 1;
+    if (!video && !audio)
+    {
+        dash_media_error("playback", "no_playable_media", NULL);
+        return -1;
+    }
+    return 0;
 }
 
 static int32_t container_ffmpeg_play(Context_t *context)
@@ -8369,6 +9075,17 @@ static int32_t container_ffmpeg_stop(Context_t *context)
 
     pcm_export_close(&pcmExport);
     free_all_stored_avcodec_context();
+    for (uint32_t n = 0; n < IPTV_AV_CONTEXT_MAX_NUM; n++)
+    {
+        avcodec_parameters_free(&dashPlayback[n].video);
+        avcodec_parameters_free(&dashPlayback[n].audio);
+        memset(&dashPlayback[n], 0, sizeof(dashPlayback[n]));
+    }
+    av_freep(&dashAudioLanguage);
+    av_freep(&dashAudioRole);
+    dashAudioPreferredIndex = -1;
+    __atomic_store_n(&dashAudioPreferencePending, -1, __ATOMIC_RELEASE);
+    dashTracksUpdate = NULL;
 
     uint32_t i = 0;
     for(i=0; i<IPTV_AV_CONTEXT_MAX_NUM; i+=1)
@@ -8757,6 +9474,12 @@ static int32_t container_ffmpeg_switch_audio(Context_t *context, int32_t *arg)
         context->manager->audio->Command(context, MANAGER_REF_LIST_SIZE, &TrackCount);
         for (i = 0; Tracks && i < TrackCount; ++i)
         {
+            if (context->playback->isDash && !Tracks[i].pending && Tracks[i].Id == *arg &&
+                dash_audio_preference(Tracks[i].stream) < 0)
+            {
+                releaseMutex(__FILE__, __FUNCTION__,__LINE__);
+                return cERR_CONTAINER_FFMPEG_NOMEM;
+            }
             if (Tracks[i].Id == *arg && drm_audio_stream_dropped((const AVStream *)Tracks[i].stream))
             {
                 dropped = 1;

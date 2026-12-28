@@ -91,6 +91,7 @@ for test in manager container output dvb pts pcm_export playback buffering write
         libs="$FFMPEG_BUILD/libavutil/libavutil.a -lm"
     fi
     if [ "$test" = container ]; then
+        sources="$sources manager/manager.c manager/audio.c manager/video.c manager/subtitle.c tools/hevc_hdr.c"
         libs="$FFMPEG_BUILD/libavformat/libavformat.a $FFMPEG_BUILD/libavcodec/libavcodec.a $FFMPEG_BUILD/libswresample/libswresample.a $FFMPEG_BUILD/libavutil/libavutil.a -lm"
     fi
     # ASan global registration retains the full container command table.

@@ -57,6 +57,7 @@ typedef struct BufferingNode_s {
     uint32_t dataSize;
     uint32_t segCount;
     OutputType_t dataType;
+    uint64_t barrier;
     void *stamp;
     struct BufferingNode_s *next;
 } BufferingNode_t;
@@ -101,6 +102,9 @@ static bool g_bClosing = false;
  * a chunk taken from the queue before a flush is not written after it */
 static uint32_t g_flushSerial = 0;
 static uint32_t g_audioFlushSerial = 0;
+static uint32_t g_videoFlushSerial = 0;
+static uint64_t g_drainSerial, g_drainCompleted;
+static int g_drainResult;
 
 static void *g_pWriteStamp = NULL;
 
@@ -109,12 +113,14 @@ typedef struct WriteTicket_s {
     uint32_t flushSerial;
     uint32_t audioFlushSerial;
     bool audio;
+    uint32_t videoFlushSerial;
 } WriteTicket_t;
 
 /* ***************************** */
 /* Prototypes                    */
 /* ***************************** */
 static void DropQueuedAudio(void);
+static void DropQueuedMedia(OutputType_t type);
 
 /* ***************************** */
 /* MISC Functions                */
@@ -138,7 +144,8 @@ static int ChunkWanted(void *arg, int writing)
 
     pthread_mutex_lock(&bufferingMtx);
     wanted = !g_bClosing && ticket->flushSerial == g_flushSerial &&
-             (!ticket->audio || ticket->audioFlushSerial == g_audioFlushSerial);
+             (ticket->audio ? ticket->audioFlushSerial == g_audioFlushSerial :
+                              ticket->videoFlushSerial == g_videoFlushSerial);
     if (wanted && writing)
     {
         g_bDuringWrite = true;
@@ -247,6 +254,16 @@ static void LinuxDvbBuffThread(Context_t *context)
             }
         }
 
+        if (nodePtr && nodePtr->barrier)
+        {
+            g_drainCompleted = nodePtr->barrier;
+            g_drainResult = !g_bClosing && !context->playback->isSeeking &&
+                           context->playback->stamp == nodePtr->stamp ? 0 : -1;
+            pthread_cond_broadcast(&bufferingWriteFinishedCond);
+            pthread_mutex_unlock(&bufferingMtx);
+            continue;
+        }
+
         if (nodePtr && nodePtr->dataType == OUTPUT_VIDEO && context->playback->isSeeking &&
             context->playback->stamp == nodePtr->stamp)
         {
@@ -283,7 +300,8 @@ static void LinuxDvbBuffThread(Context_t *context)
             const uint32_t *segments = NODE_SEGMENTS(nodePtr);
             uint32_t seg;
             int fd = nodePtr->dataType == OUTPUT_VIDEO ? videofd : audiofd;
-            WriteTicket_t ticket = {g_flushSerial, g_audioFlushSerial, nodePtr->dataType == OUTPUT_AUDIO};
+            WriteTicket_t ticket = {g_flushSerial, g_audioFlushSerial, nodePtr->dataType == OUTPUT_AUDIO,
+                                    g_videoFlushSerial};
             const WriteGuard_t guard = {ChunkWanted, ChunkWritten, &ticket};
             pthread_mutex_unlock(&bufferingMtx);
             for (seg = 0; seg < nodePtr->segCount; seg++)
@@ -481,6 +499,7 @@ int32_t LinuxDvbBuffFlush(Context_t *context)
 
     /* the chunk the thread holds is not written after this, see ChunkWanted() */
     g_flushSerial++;
+    pthread_cond_broadcast(&bufferingWriteFinishedCond);
     while (g_bDuringWrite && !PlaybackDieNow(0))
     {
         g_bSignalWriteFinish = true;
@@ -509,6 +528,7 @@ int32_t LinuxDvbBuffFlushAudio(Context_t *context)
     pthread_mutex_lock(&bufferingMtx);
     DropQueuedAudio();
     g_audioFlushSerial++;
+    pthread_cond_broadcast(&bufferingWriteFinishedCond);
     while (g_bWritingAudio && !PlaybackDieNow(0))
     {
         g_bSignalWriteFinish = true;
@@ -518,15 +538,118 @@ int32_t LinuxDvbBuffFlushAudio(Context_t *context)
     return 0;
 }
 
+static int32_t DrainPausedMedia(Context_t *context, int audio)
+{
+    if (audio)
+        return LinuxDvbBuffFlushAudio(context);
+    WriteWakeUp();
+    pthread_mutex_lock(&bufferingMtx);
+    DropQueuedMedia(OUTPUT_VIDEO);
+    g_videoFlushSerial++;
+    pthread_cond_broadcast(&bufferingWriteFinishedCond);
+    while (g_bDuringWrite && !g_bWritingAudio && !PlaybackDieNow(0))
+        pthread_cond_wait(&bufferingWriteFinishedCond, &bufferingMtx);
+    pthread_mutex_unlock(&bufferingMtx);
+    return 0;
+}
+
+/* The queue contains PES bytes, already formatted by the old writer.
+ * Finish submitting them before changing that device's codec. */
+int32_t LinuxDvbBuffDrain(Context_t *context, const char *type)
+{
+    BufferingNode_t *barrier;
+    uint64_t serial;
+    uint32_t flush, audio_flush, video_flush;
+    uint32_t queued;
+    struct timespec progress;
+    int audio = !strcmp(type, "audio");
+    void *stamp = context->playback->stamp;
+    int ret = -1;
+
+    if (context->playback->isPaused)
+        return DrainPausedMedia(context, audio);
+    barrier = calloc(1, sizeof(*barrier));
+    if (!barrier)
+    {
+        buff_err("allocating output barrier failed\n");
+        return -1;
+    }
+    barrier->dataType = audio ? OUTPUT_AUDIO : OUTPUT_VIDEO;
+    pthread_mutex_lock(&bufferingMtx);
+    if (!hasBufferingThreadStarted || g_bClosing || PlaybackDieNow(0))
+    {
+        pthread_mutex_unlock(&bufferingMtx);
+        free(barrier);
+        buff_err("output buffering is not running\n");
+        return -1;
+    }
+    serial = barrier->barrier = ++g_drainSerial;
+    barrier->stamp = stamp;
+    flush = g_flushSerial;
+    audio_flush = g_audioFlushSerial;
+    video_flush = g_videoFlushSerial;
+    if (bufferingQueueTail)
+        bufferingQueueTail->next = barrier;
+    else
+        bufferingQueueHead = barrier;
+    bufferingQueueTail = barrier;
+    bufferingDataSize += sizeof(*barrier);
+    queued = bufferingDataSize;
+    clock_gettime(CLOCK_MONOTONIC, &progress);
+    pthread_cond_signal(&bufferingdDataAddedCond);
+    while (!g_bClosing && !PlaybackDieNow(0) && !context->playback->isSeeking &&
+           stamp == context->playback->stamp && flush == g_flushSerial &&
+           (audio ? audio_flush == g_audioFlushSerial : video_flush == g_videoFlushSerial))
+    {
+        struct timespec until;
+        if (context->playback->isPaused)
+        {
+            pthread_mutex_unlock(&bufferingMtx);
+            return DrainPausedMedia(context, audio);
+        }
+        if (g_drainCompleted >= serial)
+        {
+            ret = g_drainResult;
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &until);
+        if (bufferingDataSize < queued)
+            progress = until;
+        queued = bufferingDataSize;
+        if (until.tv_sec - progress.tv_sec >= 10)
+        {
+            buff_err("output barrier timed out without queue progress\n");
+            break;
+        }
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 100000000;
+        if (until.tv_nsec >= 1000000000)
+        {
+            until.tv_sec++;
+            until.tv_nsec -= 1000000000;
+        }
+        pthread_cond_timedwait(&bufferingWriteFinishedCond, &bufferingMtx, &until);
+    }
+    pthread_mutex_unlock(&bufferingMtx);
+    if (ret < 0)
+        buff_err("output barrier interrupted\n");
+    return ret;
+}
+
 /* The queued audio chunks are freed, the video stays; bufferingMtx is held. */
 static void DropQueuedAudio(void)
+{
+    DropQueuedMedia(OUTPUT_AUDIO);
+}
+
+static void DropQueuedMedia(OutputType_t type)
 {
     BufferingNode_t **link;
     bufferingQueueTail = NULL;
     for (link = &bufferingQueueHead; *link; )
     {
         BufferingNode_t *node = *link;
-        if (node->dataType == OUTPUT_AUDIO)
+        if (node->dataType == type)
         {
             *link = node->next;
             bufferingDataSize -= node->dataSize + sizeof(*node);
@@ -604,6 +727,7 @@ ssize_t BufferingWriteV(int fd, const struct iovec *iov, int ic)
         return cERR_LINUX_DVB_BUFFERING_ERROR;
     }
     nodePtr->segCount = ic;
+    nodePtr->barrier = 0;
     
     /* Copy data to new buffer */
     dataPtr = NODE_DATA(nodePtr);

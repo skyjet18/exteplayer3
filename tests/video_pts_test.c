@@ -88,7 +88,8 @@ FILE *test_fopen(const char *path, const char *mode)
     return NULL;
 }
 
-stb_type_t GetSTBType(void) { return STB_VUPLUS; }
+static stb_type_t stb_type = STB_VUPLUS;
+stb_type_t GetSTBType(void) { return stb_type; }
 int8_t PlaybackDieNow(int8_t value) { (void)value; return 0; }
 void E2iSendMsg(const char *format, ...) { (void)format; }
 
@@ -113,6 +114,7 @@ int32_t LinuxDvbBuffClose(Context_t *context) { (void)context; return 0; }
 int32_t LinuxDvbBuffFlush(Context_t *context) { (void)context; return 0; }
 int32_t LinuxDvbBuffFlushAudio(Context_t *context) { (void)context; return 0; }
 int32_t LinuxDvbBuffResume(Context_t *context) { (void)context; return 0; }
+int32_t LinuxDvbBuffDrain(Context_t *context, const char *type) { (void)context; (void)type; return 0; }
 void WriterWakeUp(void) {}
 int32_t LinuxDvbBuffSetSize(const uint32_t size) { (void)size; return 0; }
 uint32_t LinuxDvbBuffGetSize(void) { return 0; }
@@ -427,7 +429,43 @@ int main(void)
         assert(last >= keyframe);
     }
 
+    /* A backward DASH seek can leave the old decoder clock moving briefly
+     * even after the video decoder is switched to the target period. */
+    stb_type = STB_HISILICON;
+    playback.isDash = playback.isVideo = 1;
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    write_video(900000);
+    video_pts = 900000;
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 900000);
+    assert(!Command(&context, OUTPUT_CLEAR, "video"));
+    assert(!Command(&context, OUTPUT_SWITCH, "video"));
+    write_video(180000);
+    write_video(720000);
+    video_pts = 900000;
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 180000);
+    usleep(20000);
+    video_pts += 1800;
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 180000);
+    video_pts = 181800;
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 181800);
+    playback.isDash = 0;
+    stb_type = STB_VUPLUS;
+
     slow_clock();
+
+    playback.isDash = playback.isAudio = 1;
+    playback.isVideo = 0;
+    video_fails = audio_fails = video_takes_ms = 0;
+    videofd = VIDEO_FD;
+    audiofd = AUDIO_FD;
+    video_pts = 90000;
+    audio_pts = 180000;
+    video_requests = audio_requests = 0;
+    PosBoundReset("audio");
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 180000 && !video_requests && audio_requests == 1);
+    playback.isVideo = 1;
+    PosBoundReset("video");
+    assert(position(cERR_LINUXDVB_NO_ERROR) == 90000 && video_requests == 1 && audio_requests == 1);
 
     printf("video PTS tests passed\n");
     return 0;

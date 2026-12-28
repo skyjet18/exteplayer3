@@ -1,5 +1,17 @@
 #include <assert.h>
+#include <libavutil/time.h>
+
+static int dash_fake_clock;
+static int64_t dash_fake_now;
+static int64_t dash_test_time(void)
+{
+    return dash_fake_clock ? dash_fake_now : av_gettime_relative();
+}
+#define av_gettime_relative dash_test_time
 #include "../container/container_ffmpeg.c"
+#undef av_gettime_relative
+
+extern ManagerHandler_t ManagerHandler;
 
 static char notification[4096];
 static int notifications;
@@ -15,6 +27,7 @@ void E2iSendMsg(const char *format, ...)
 /* misc.c is not linked: the box type is the one of the case. */
 static stb_type_t stb_type = STB_OTHER;
 stb_type_t GetSTBType(void) { return stb_type; }
+const char *GetGraphicSubPath(void) { return NULL; }
 
 /* Neither is external/ffmpeg/src/mpeg4audio.c; Codec2Encoding() asks it for
  * AAC only: the configuration of the case, when there is one. */
@@ -30,6 +43,27 @@ int avpriv_mpeg4audio_get_config(MPEG4AudioConfig *c, const uint8_t *buf,
         abort();
     *c = aac_config;
     return 16;
+}
+
+uint8_t get_chan_config(int channels)
+{
+    (void)channels;
+    abort();
+}
+
+const int avpriv_mpeg4audio_sample_rates[16] = {
+    96000, 88200, 64000, 48000, 44100, 32000,
+    24000, 22050, 16000, 12000, 11025, 8000, 7350
+};
+int8_t PlaybackDieNow(int8_t val) { (void)val; return 0; }
+uint32_t PlaybackChangeSerial(void) { return 0; }
+void PlaybackWaitChange(uint32_t serial, int32_t timeout) { (void)serial; (void)timeout; }
+
+int avpriv_copy_pce_data(PutBitContext *pb, GetBitContext *gb)
+{
+    (void)pb;
+    (void)gb;
+    abort();
 }
 
 static Track_t seek_track;
@@ -601,9 +635,484 @@ static void fake_range_case(void)
     assert(f.checkUs == AV_NOPTS_VALUE && f.skipUntilUs == AV_NOPTS_VALUE && !f.skipWaitKey);
 }
 
+static void dash_period_selection_case(void)
+{
+    AVFormatContext *av = avformat_alloc_context();
+    AVCodecParameters *saved = NULL;
+    Track_t tracks[4] = {{0}};
+    char *languages[] = {"en", "cs", "en", "pt"};
+    int i;
+    assert(av);
+    for (i = 0; i < 4; i++)
+    {
+        AVStream *stream = avformat_new_stream(av, NULL);
+        assert(stream);
+        stream->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+        stream->codecpar->codec_id = AV_CODEC_ID_AAC;
+        tracks[i].Id = i;
+        tracks[i].Name = languages[i];
+        tracks[i].stream = stream;
+        av_dict_set(&stream->metadata, "language", languages[i], 0);
+        av_dict_set(&stream->metadata, "role", i == 2 ? "commentary" : "main", 0);
+    }
+    av->streams[3]->disposition = AV_DISPOSITION_DEFAULT;
+    assert(!dash_audio_preference(av->streams[0]));
+    assert(dash_preferred_audio(tracks, 4, 1) == 0);
+    tracks[0].pending = 1;
+    assert(dash_preferred_audio(tracks, 4, 1) == 2);
+    tracks[2].pending = 1;
+    assert(dash_preferred_audio(tracks, 4, 1) == 3);
+    tracks[0].pending = 0;
+    assert(dash_preferred_audio(tracks, 4, 1) == 0);
+    assert(!dash_audio_preference(av->streams[3]));
+    assert(dash_preferred_audio(tracks, 4, 1) == 3);
+    av->streams[3]->disposition = 0;
+    assert(dash_preferred_audio(tracks, 3, 1) == 1);
+
+    tracks[1].Name = "en";
+    tracks[0].channels = 6;
+    tracks[1].channels = 2;
+    av_dict_set(&av->streams[1]->metadata, "language", "en", 0);
+    assert(!dash_audio_preference(av->streams[1]));
+    assert(dash_preferred_audio(tracks, 4, 0) == 1);
+    tracks[1].pending = 1;
+    assert(dash_preferred_audio(tracks, 4, 0) == 0);
+    tracks[1].pending = 0;
+    assert(dash_preferred_audio(tracks, 4, 0) == 1);
+
+    av->streams[0]->codecpar->extradata = av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE);
+    assert(av->streams[0]->codecpar->extradata);
+    av->streams[0]->codecpar->extradata_size = 2;
+    av->streams[0]->codecpar->extradata[0] = 0x12;
+    av->streams[0]->codecpar->extradata[1] = 0x10;
+    assert(!dash_snapshot(&saved, &tracks[0]));
+    assert(dash_configuration_equal(saved, av->streams[0]->codecpar));
+    av->streams[0]->codecpar->extradata[0] = 0x13;
+    assert(saved->extradata[0] == 0x12);
+    assert(!dash_configuration_equal(saved, av->streams[0]->codecpar));
+    {
+        AVCodecContext *codec;
+        av_dict_set(&av->streams[0]->metadata, "dash_generation", "1", 0);
+        av->streams[0]->codecpar->sample_rate = 48000;
+        codec = wrapped_avcodec_get_context(0, av->streams[0]);
+        assert(codec);
+        codec->sample_rate = 96000;
+        assert(wrapped_avcodec_get_context(0, av->streams[0]) == codec);
+        av->streams[0]->codecpar->sample_rate = 32000;
+        codec = wrapped_avcodec_get_context(0, av->streams[0]);
+        assert(codec && codec->sample_rate == 32000);
+        free_all_stored_avcodec_context();
+    }
+    avcodec_parameters_free(&saved);
+    av_freep(&dashAudioLanguage);
+    av_freep(&dashAudioRole);
+    avformat_free_context(av);
+}
+
+static int dash_clock_calls, dash_clock_error;
+static uint64_t dash_clock_values[] = {175499, 175500};
+static int dash_clock_progress;
+static int64_t dash_raw_video_pts = -1, dash_raw_audio_pts = -1;
+void LinuxDvbDiag(LinuxDvbDiag_t *diag)
+{
+    memset(diag, 0, sizeof(*diag));
+    diag->videoPts = dash_raw_video_pts;
+    diag->audioPts = dash_raw_audio_pts;
+}
+
+static int dash_clock_command(void *opaque, OutputCmd_t command, void *argument)
+{
+    (void)opaque;
+    assert(command == OUTPUT_PTS);
+    dash_clock_calls++;
+    if (dash_fake_clock)
+        dash_fake_now += 2000000;
+    *(uint64_t *)argument = dash_clock_progress ?
+        90000 + (dash_clock_calls - 1) * 15000 :
+        dash_clock_values[dash_clock_calls == 1 ? 0 : 1];
+    return dash_clock_error;
+}
+
+static void dash_boundary_case(void)
+{
+    int before = notifications;
+    PlaybackHandler_t playback = {.isPlaying = 1};
+    Output_t video = {.Command = dash_clock_command};
+    OutputHandler_t outputs = {.video = &video, .audio = &video};
+    Context_t context = {.playback = &playback, .output = &outputs};
+    Track_t track = {.pts = 180000};
+    assert(!dash_output_boundary(&context, &track, NULL));
+    assert(dash_clock_calls == 2);
+    track.pts = PTS_CLOCK_WRAP - 1000;
+    dash_clock_values[0] = PTS_CLOCK_WRAP - 5501;
+    dash_clock_values[1] = 2000;
+    dash_clock_calls = 0;
+    assert(!dash_output_boundary(&context, &track, NULL) && dash_clock_calls == 2);
+    playback.isPaused = 1;
+    dash_clock_calls = 0;
+    assert(!dash_output_boundary(&context, &track, NULL) && !dash_clock_calls);
+    playback.isPaused = 0;
+    dash_clock_error = -1;
+    assert(dash_output_boundary(&context, &track, NULL) < 0);
+    assert(strstr(notification, "decoder_clock_failed"));
+    dash_clock_error = 0;
+    track.pts = 180000;
+    dash_fake_clock = dash_clock_progress = 1;
+    dash_fake_now = dash_clock_calls = 0;
+    assert(!dash_output_boundary(&context, &track, NULL));
+    assert(dash_clock_calls == 7 && dash_fake_now > 10000000);
+    {
+        Track_t audio = {.pts = 180000};
+        dash_clock_progress = 0;
+        dash_fake_now = dash_clock_calls = 0;
+        dash_clock_values[0] = dash_clock_values[1] = 90000;
+        dash_raw_audio_pts = 175000;
+        assert(!dash_output_boundary(&context, NULL, &audio) && dash_clock_calls == 1);
+        dash_fake_now = dash_clock_calls = 0;
+        dash_clock_values[0] = dash_clock_values[1] = 165000;
+        dash_raw_video_pts = 165000;
+        assert(!dash_output_boundary(&context, &track, &audio));
+        assert(strstr(notification, "decoder_boundary_stalled"));
+        dash_clock_values[0] = dash_clock_values[1] = 90000;
+        dash_raw_video_pts = 90000;
+        dash_fake_now = dash_clock_calls = 0;
+        assert(dash_output_boundary(&context, &track, &audio) < 0);
+        assert(strstr(notification, "decoder_boundary_timeout"));
+    }
+    dash_fake_clock = 0;
+    dash_raw_video_pts = dash_raw_audio_pts = -1;
+    playback.isSeeking = 1;
+    dash_clock_calls = 0;
+    assert(dash_output_boundary(&context, &track, NULL) < 0 && !dash_clock_calls);
+    notifications = before;
+    notification[0] = '\0';
+}
+
+static int dash_video_switches, dash_audio_switches, dash_drains, dash_rejections, dash_pts_reads;
+static int dash_transition_output(void *opaque, OutputCmd_t command, void *argument)
+{
+    Context_t *context = opaque;
+    int video;
+    Track_t *track = NULL;
+    if (command == OUTPUT_PTS)
+    {
+        dash_pts_reads++;
+        *(uint64_t *)argument = 12 * 90000;
+        return 0;
+    }
+    video = !strcmp(argument, "video");
+    if (command == OUTPUT_DRAIN)
+    {
+        dash_drains++;
+        return 0;
+    }
+    if (command == OUTPUT_SUSPEND_MEDIA || command == OUTPUT_AVSYNC)
+        return 0;
+    assert(command == OUTPUT_OPEN || command == OUTPUT_SWITCH || command == OUTPUT_PLAY);
+    if (command == OUTPUT_OPEN)
+        return 0;
+    (video ? context->manager->video : context->manager->audio)->Command(context, MANAGER_GET_TRACK, &track);
+    assert(track);
+    if (video && get_codecpar(track->stream)->codec_id == AV_CODEC_ID_HEVC)
+    {
+        dash_rejections++;
+        return -1;
+    }
+    if (video)
+        dash_video_switches++;
+    else
+        dash_audio_switches++;
+    return 0;
+}
+
+static void dash_catalog_case(void)
+{
+    int before = notifications, changes;
+    AVInputFormat format = {.name = "dash"};
+    AVFormatContext *av = avformat_alloc_context();
+    PlaybackHandler_t playback = {.isPlaying = 1, .isDash = 1, .uri = "fixture"};
+    Output_t output = {.Command = dash_transition_output};
+    OutputHandler_t outputs = {.video = &output, .audio = &output};
+    Context_t context = {.playback = &playback, .output = &outputs, .manager = &ManagerHandler};
+    Track_t *selected = NULL;
+    const char *languages[] = {"", "en", "cs", "sk", "", "pt"};
+    int i;
+    assert(av);
+    av->iformat = &format;
+    av->duration = 18 * AV_TIME_BASE;
+    avContextTab[0] = av;
+    for (i = 0; i < 23; i++)
+    {
+        AVStream *stream = avformat_new_stream(av, NULL);
+        assert(stream);
+        stream->id = i;
+        stream->time_base = (AVRational){1, 90000};
+        stream->codecpar->codec_type = i == 0 || i == 4 ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
+        stream->codecpar->codec_id = i == 0 || i == 4 ? AV_CODEC_ID_H264 : AV_CODEC_ID_EAC3;
+        stream->codecpar->width = 64;
+        stream->codecpar->height = 64;
+        stream->codecpar->sample_rate = 48000;
+#if HAVE_CH_LAYOUT
+        av_channel_layout_default(&stream->codecpar->ch_layout, 2);
+#else
+        stream->codecpar->channels = 2;
+        stream->codecpar->channel_layout = AV_CH_LAYOUT_STEREO;
+#endif
+        av_dict_set(&stream->metadata, "language", i < 6 ? languages[i] : "zz", 0);
+        av_dict_set(&stream->metadata, "dash_generation", "1", 0);
+        av_dict_set(&stream->metadata, "dash_available", i < 2 || i >= 6 ? "1" : "0", 0);
+        av_dict_set(&stream->metadata, "variant_bitrate", i == 4 ? "500" : "1000", 0);
+    }
+    av->streams[1]->disposition = AV_DISPOSITION_DEFAULT;
+    av_dict_set(&av->metadata, "dash_catalog_generation", "1", 0);
+    getMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!update_tracks(&context, NULL, 0, -1));
+    assert(!dash_update(&context, 0, 1, &changes, NULL));
+    context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && selected->Id == 1);
+
+    /* A seek clears both decoder queues even when only one stream has
+     * announced its new configuration. A later audio update must not wait
+     * for the discarded pre-seek audio timestamp. */
+    selected->pts = selected->dts = 140 * 90000;
+    context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+    selected->pts = selected->dts = 140 * 90000;
+    playback.stamp = (void *)(uintptr_t)1;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+    context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && !selected->pts && !selected->dts);
+    selected->pts = 115 * 90000;
+    context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && !selected->pts && !selected->dts);
+    {
+        int reads = dash_pts_reads;
+        av->streams[1]->codecpar->sample_rate = 44100;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+        assert(dash_pts_reads == reads);
+        context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected);
+        selected->pts = selected->dts = 90000;
+        av->streams[1]->codecpar->sample_rate = 48000;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+        context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected && !selected->pts && !selected->dts);
+    }
+    {
+        AudioTranscoder_t transcoder = {0};
+        int reads = dash_pts_reads;
+        selected->transcode = AUDIO_XCODE_EAC3;
+        selected->pts = 30 * 90000;
+        transcoder.stream = selected->stream;
+        transcoder.have_output_pts = 1;
+        transcoder.last_output_pts = 90000;
+        av->streams[1]->codecpar->sample_rate = 44100;
+        assert(!dash_update(&context, 0, 0, &changes, &transcoder) && changes == 1);
+        assert(dash_pts_reads == reads + 1);
+        av->streams[1]->codecpar->sample_rate = 48000;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    }
+    {
+        int reads;
+        context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected && selected->Id == 0);
+        selected->pts = selected->dts = 90000;
+        av->streams[0]->codecpar->width = 80;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 2);
+        context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected && !selected->pts && !selected->dts);
+        reads = dash_pts_reads;
+        av->streams[0]->codecpar->width = 96;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 2);
+        assert(dash_pts_reads == reads);
+        dash_video_switches = 0;
+    }
+
+    audio_live_packet(1, av->streams[1], NULL, 0);
+    container_ffmpeg_audio_info_gen();
+    context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected);
+    selected->pts = 12 * 90000;
+    playback.stamp = (void *)(uintptr_t)2;
+    av->streams[1]->codecpar->codec_id = AV_CODEC_ID_AC3;
+    av->streams[1]->codecpar->sample_rate = 44100;
+#if HAVE_CH_LAYOUT
+    av_channel_layout_uninit(&av->streams[1]->codecpar->ch_layout);
+    av_channel_layout_default(&av->streams[1]->codecpar->ch_layout, 1);
+#else
+    av->streams[1]->codecpar->channels = 1;
+    av->streams[1]->codecpar->channel_layout = AV_CH_LAYOUT_MONO;
+#endif
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && !strcmp(selected->Encoding, "A_AC3") &&
+           selected->audio_info.sample_rate == 44100 &&
+           !strcmp(selected->audio_info.channel_layout, "mono"));
+    av->streams[1]->codecpar->codec_id = AV_CODEC_ID_EAC3;
+    av->streams[1]->codecpar->sample_rate = 48000;
+#if HAVE_CH_LAYOUT
+    av_channel_layout_uninit(&av->streams[1]->codecpar->ch_layout);
+    av_channel_layout_default(&av->streams[1]->codecpar->ch_layout, 2);
+#else
+    av->streams[1]->codecpar->channels = 2;
+    av->streams[1]->codecpar->channel_layout = AV_CH_LAYOUT_STEREO;
+#endif
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    dash_audio_switches = 0;
+
+    av_dict_set(&av->streams[2]->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->streams[3]->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "2", 0);
+    {
+        int drains = dash_drains;
+        context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected);
+        selected->pts = 12 * 90000;
+        assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+        assert(dash_drains == drains);
+        context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+        assert(selected && selected->pts == 12 * 90000);
+    }
+    {
+        int count = 0;
+        assert(!context.manager->audio->Command(&context, MANAGER_REF_LIST_SIZE, &count) && count == 20);
+    }
+
+    av->streams[0]->codecpar->codec_id = AV_CODEC_ID_HEVC;
+    av_dict_set(&av->streams[4]->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "3", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && (changes & 2));
+    assert(dash_pts_reads);
+    context.manager->video->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && selected->Id == 4 && dash_rejections == 1 && dash_video_switches == 1);
+
+    av_dict_set(&av->streams[4]->metadata, "dash_available", "0", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "4", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL));
+    assert(!playback.isVideo && playback.isAudio && dash_rejections == 2);
+
+    av->streams[0]->codecpar->codec_id = AV_CODEC_ID_H264;
+    for (i = 1; i < av->nb_streams; i++)
+        av_dict_set(&av->streams[i]->metadata, "dash_available", "0", 0);
+    av_dict_set(&av->streams[5]->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "5", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 3);
+    context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && selected->Id == 5 && playback.isVideo && playback.isAudio);
+
+    for (i = 1; i < 4; i++)
+        av_dict_set(&av->streams[i]->metadata, "dash_available", "1", 0);
+    av_dict_set(&av->streams[5]->metadata, "dash_available", "0", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "6", 0);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
+    context.manager->audio->Command(&context, MANAGER_GET_TRACK, &selected);
+    assert(selected && selected->Id == 1 && dash_audio_switches == 2 && dash_drains);
+
+    for (i = 0; i < av->nb_streams; i++)
+        av_dict_set(&av->streams[i]->metadata, "dash_available", "0", 0);
+    av_dict_set(&av->metadata, "dash_catalog_generation", "7", 0);
+    assert(dash_update(&context, 0, 0, &changes, NULL) < 0);
+    assert(!playback.isVideo && !playback.isAudio && strstr(notification, "no_playable_media"));
+    releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!context.manager->audio->Command(&context, MANAGER_DEL, NULL));
+    assert(!context.manager->video->Command(&context, MANAGER_DEL, NULL));
+    avcodec_parameters_free(&dashPlayback[0].audio);
+    avcodec_parameters_free(&dashPlayback[0].video);
+    memset(&dashPlayback[0], 0, sizeof(dashPlayback[0]));
+    av_freep(&dashAudioLanguage);
+    av_freep(&dashAudioRole);
+    free_all_stored_avcodec_context();
+    avContextTab[0] = NULL;
+    av->iformat = NULL;
+    avformat_free_context(av);
+    notifications = before;
+    notification[0] = '\0';
+}
+
+#if HAVE_AUDIO_XCODE
+static int AudioTranscoderDrain(AudioTranscoder_t *state, Context_t *context);
+static int transcode_packets;
+static int transcode_write_error;
+static int64_t transcode_last_pts;
+
+static int transcode_write(void *opaque, void *data)
+{
+    AudioVideoOut_t *out = data;
+    (void)opaque;
+    if (transcode_write_error)
+        return -1;
+    assert(out->len > 0);
+    assert(!transcode_packets || out->pts > transcode_last_pts);
+    transcode_packets++;
+    transcode_last_pts = out->pts;
+    return 0;
+}
+
+static void transcode_tail_case(int complete, int fail)
+{
+    AudioTranscoder_t state = {0};
+    PlaybackHandler_t playback = {.isPlaying = 1};
+    Output_t audio = {.Write = transcode_write};
+    Output_t subtitle = {0};
+    OutputHandler_t outputs = {.audio = &audio, .subtitle = &subtitle};
+    Context_t context = {.playback = &playback, .output = &outputs};
+    AVFrame *input = av_frame_alloc();
+    uint8_t **samples = NULL;
+    int total, packets_before;
+
+    assert(input);
+    input->sample_rate = 48000;
+    input->format = AV_SAMPLE_FMT_FLTP;
+#if HAVE_CH_LAYOUT
+    av_channel_layout_default(&input->ch_layout, 2);
+#else
+    input->channels = 2;
+    input->channel_layout = AV_CH_LAYOUT_STEREO;
+#endif
+    state.target = AUDIO_XCODE_EAC3;
+    state.in_channels = 2;
+    state.in_rate = input->sample_rate;
+    state.in_format = input->format;
+    assert(!AudioTranscoderInit(&state, input));
+    state.base_pts = 90000;
+    transcode_packets = 0;
+    total = state.encoder->frame_size * (complete ? 4 : 3) + (complete ? 0 : 500);
+    assert(av_samples_alloc_array_and_samples(&samples, NULL, state.out_channels,
+                                              total, state.encoder->sample_fmt, 0) >= 0);
+    assert(av_samples_set_silence(samples, 0, total, state.out_channels,
+                                  state.encoder->sample_fmt) >= 0);
+    assert(av_audio_fifo_write(state.fifo, (void **)samples, total) == total);
+    av_freep(&samples[0]);
+    av_freep(&samples);
+    getMutex(__FILE__, __FUNCTION__, __LINE__);
+    assert(!AudioTranscoderEncode(&state, &context));
+    packets_before = transcode_packets;
+    transcode_write_error = fail;
+    if (fail)
+        assert(AudioTranscoderDrain(&state, &context) < 0);
+    else {
+        assert(!AudioTranscoderDrain(&state, &context));
+        assert(transcode_packets > packets_before);
+        assert(transcode_packets == (complete ? 5 : 4));
+        assert(state.have_output_pts && state.last_output_pts == transcode_last_pts);
+    }
+    transcode_write_error = 0;
+    releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+    AudioTranscoderClose(&state);
+    av_frame_free(&input);
+}
+#endif
+
 int main(void)
 {
     CustomIOCtx_t io = {0};
+    dash_period_selection_case();
+    dash_boundary_case();
+    dash_catalog_case();
+#if HAVE_AUDIO_XCODE
+    transcode_tail_case(0, 0);
+    transcode_tail_case(1, 0);
+    transcode_tail_case(0, 1);
+#endif
     reconnect_message_case();
     fake_range_case();
     latm_codec_case();
@@ -1254,6 +1763,23 @@ int main(void)
         s->codecpar->codec_id = AV_CODEC_ID_AAC;
         s->codecpar->sample_rate = 44100;
         assert(!AudioTranscoderAc3To48k(s, "A_AAC"));
+        {
+            PlaybackHandler_t playback = {.isDash = 1};
+            Context_t context = {.playback = &playback};
+            unsetenv("EP3_DASH_HISI_AAC_EAC3");
+            stb_type = STB_HISILICON;
+            assert(!AudioTranscoderDashAAC(&context, s, "A_AAC"));
+            setenv("EP3_DASH_HISI_AAC_EAC3", "1", 1);
+            assert(AudioTranscoderDashAAC(&context, s, "A_AAC"));
+            assert(!AudioTranscoderDashAAC(&context, s, "A_IPCM"));
+            playback.isDash = 0;
+            assert(!AudioTranscoderDashAAC(&context, s, "A_AAC"));
+            playback.isDash = 1;
+            stb_type = STB_OTHER;
+            assert(!AudioTranscoderDashAAC(&context, s, "A_AAC"));
+            unsetenv("EP3_DASH_HISI_AAC_EAC3");
+            stb_type = STB_DREAMBOX;
+        }
 
         s->codecpar->codec_id = AV_CODEC_ID_AC3;
         setenv("EP3_AC3_48K", "0", 1);

@@ -8,6 +8,11 @@ void set_pause_timeout(uint8_t pause)
     (void)pause;
 }
 
+void container_ffmpeg_audio_preference(int32_t id)
+{
+    (void)id;
+}
+
 static int64_t position, captured;
 static int selected, clears, switches, seek_error;
 static int sync_error, plays;

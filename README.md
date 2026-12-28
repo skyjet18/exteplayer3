@@ -248,7 +248,7 @@ For DASH, the player now preserves the common media timeline across audio
 selections instead of anchoring a new track to the last delivered audio packet.
 The non-SH4 DVB backend honors requested hardware A/V sync for DASH and reapplies
 it after configuring the selected audio codec, before restarting audio.
-Other formats retain their existing sync policy. All DASH audio switches
+Other formats retain their existing sync policy. Explicit DASH audio-track switches
 reset both A/V decoder buffers and invalidate queued output before restarting
 selected audio; a brief video interruption is expected.
 This restores the buffer-reset behavior present in `2a7459f` and removed by
@@ -264,6 +264,50 @@ requires the companion correction separating packet-drop state from single-file
 seeks; the earlier `79390c5c6d` fix alone does not cover real reopening.
 If the receiver rejects the DASH sync ioctl, startup/switch reports an error
 rather than silently running with hardware sync disabled.
+
+### DASH period changes
+
+Use the matching FFmpeg DASH changes together with this player. Static and live
+multi-period inputs publish a current-period catalog; inactive tracks are not
+listed. AVC/HEVC, audio codec and codec-header changes rebuild the affected
+writer/decoder before the first new packet. Buffered output drains the old PES
+queue, then waits for the decoder clock to reach the old media boundary before
+reconfiguration (50 ms video or 100 ms audio tolerance, 10 s without clock
+progress timeout). Paused transitions discard only the affected queued media
+instead of waiting for a paused decoder; further DASH read-ahead waits until
+playback resumes. When video stalls within 500 ms of its
+last submitted timestamp for at least 2 s and the audio clock is within 100 ms
+of its boundary, playback resumes with a warning; up to 500 ms of video tail
+may be lost. Audio-only boundaries also allow up to 100 ms of tail to be lost.
+
+An explicitly selected audio language/role remains the preference when temporarily
+absent. Selection uses the same language/role, then the period default, and
+restores the preference when it returns. Selecting the current fallback explicitly
+replaces that preference. Rejected decoder configurations try other supported
+tracks; with none, the remaining playable media continues. Playback stops with
+an explicit error when neither media type is playable. Brief restart gaps are
+expected; hardware profile support and decoder-clock behavior require receiver
+validation.
+An absent decoder is suspended without closing the shared output queue; hardware
+A/V sync is disabled while either media type is absent and restored when both return.
+Explicit selection also preserves that representation when multiple current tracks
+share its language and role. After a seek or explicit switch has cleared output,
+period reconciliation does not wait for the discarded old decoder tail. A changed
+audio configuration clears old packet-derived rate/layout/Atmos information before
+publishing the new current track.
+On HiSilicon DASH playback, seeking flushes a running E-AC-3 decoder without
+restarting it, and temporarily guards against the previous video clock after a
+seek. This avoids a stuck audio clock and premature codec switching observed on
+the AB Pulse 4K Mini.
+
+The existing JSON track-list/current-track shapes remain unchanged. The startup
+capabilities advertise `"dashperiod":1`. Additive notifications are
+`{"tracks_changed":{"generation":N}}` (refresh audio/video/subtitle lists) and
+`{"media_error":{"type":"video|audio|playback","reason":"...","codec":N}}`
+(FFmpeg codec ID, or zero when no track exists). Bounded recovery emits
+`{"media_warning":{"type":"video","reason":"decoder_boundary_stalled"}}`.
+A track-list generation change
+invalidates cached names and encodings even when IDs remain unchanged.
 
 `EP3_DTS_HD_MODE=0|1` controls the DTS-HD bypass mode of the non-SH4 DVB
 backend. Some drivers pass DTS-HD MA and DTS:X through in full only in their
@@ -1154,6 +1198,27 @@ python3 "$FFMPEG_SOURCE/tests/hls_http.py" \
   --driver "$FFMPEG_BUILD/libavformat/tests/hls_http"
 ```
 
+For generated AVC -> HEVC -> AVC and AAC -> E-AC-3 -> AC-3 period transitions,
+build a separate capture player with isolated output paths:
+
+```sh
+HOST_VIDEO_OUTPUT=/path/to/test-output/dash.video.pes \
+HOST_AUDIO_OUTPUT=/path/to/test-output/dash.audio.pes \
+sh tests/build.sh /path/to/test-output/exteplayer3-dash
+python3 tests/integration.py \
+  --player /path/to/test-output/exteplayer3-dash \
+  --ffmpeg "$FFMPEG_BUILD/ffmpeg" --dash-periods-only \
+  --dash-video-pes /path/to/test-output/dash.video.pes \
+  --dash-audio-pes /path/to/test-output/dash.audio.pes
+```
+
+This fixture requires libx264/libx265 encoding and DASH, MOV, AAC, AC-3 and
+E-AC-3 support in the native FFmpeg build. It verifies current catalogs, audio
+language restoration, configuration updates and independently decoded captured
+media (at least 44 video frames and 85% of the audio duration per period).
+For audio-only changes, the unchanged AVC decoder retains its initial headers.
+These host checks do not verify receiver picture, sound or lip sync.
+
 The mixed-TS HLS fixture generates three distinguishable AAC tones, an embedded
 audio/video variant and two external TS audio renditions. It tests repeated
 switches, VOD seeks, suspended-playlist recovery and sliding live windows,
@@ -1546,6 +1611,17 @@ buffering thread therefore writes to them first and waits for the device or
 its wake-up pipe, at most 50 ms, only when the device takes nothing. Other
 receivers keep waiting for the device before writing.
 
+`EP3_DASH_HISI_AAC_EAC3=1` is an experimental HiSilicon DASH workaround for
+AAC/E-AC-3 period changes that stall the audio decoder. It decodes AAC in
+software and re-encodes it as 48 kHz, 5.1 E-AC-3, so it is lossy and uses
+additional CPU. Its buffered audio is drained at a DASH codec change, with
+silence padding to an E-AC-3 frame; a seek or stop discards buffered audio.
+It requires AAC decoding and an E-AC-3 encoder in FFmpeg. It is off by default
+and does not override explicit software PCM decoding or PCM export. Decoder
+clocks progressed and output timestamps remained continuous on an AB Pulse 4K
+Mini with a clear test fixture; audible sound and lip sync have not yet been
+verified.
+
 `EP3_OUTPUT_PACING_MS=<ms>` enables an optional software playback clock, for
 receivers whose devices accept everything so that picture and sound run too
 fast. Unset, empty, `0` or negative leaves it off (the default, on every
@@ -1883,6 +1959,7 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_LEAD_LIMIT_MS` | lead limit (default `15000`, `0` = off): a video or audio packet is held while its timestamp (video: DTS) is more than this ahead of the clock of its own decoder. Some drivers (Vu+ Ultimo 4K) take 40 to 100 s ahead and, after a video write blocked for long, drop part of it: the picture jumps and the sound is gone until it has caught up. Most drivers hold a few seconds and never reach it. Not in trick play or while seeking; held on through a pause (the buffer would fill up to what the driver takes meanwhile); not before the decoder clock has reached the first timestamp after a seek or a jump of the stream (more than 5 s forward or 1 s back): until then it still shows the old position; nothing is held without a decoder clock, and a clock that stands for 3 s lets the packet go. The log has one line per hold (`lead limit: video ... ms ahead of its decoder`), the status line the ms held |
 | `EP3_LIVE_PREROLL_MS` | start buffer of a live http(s) MPEG-TS (no duration, not seekable, or `-v`): the first packets are held until they span this much media (default `2000`, at most 5 s of waiting, `0` = off) and then go to the decoder at once, as the burst most servers send at the start; without it the decoder runs dry in the first seconds of a server that sends in real time from the first byte, and the picture jumps back |
 | `EP3_HISI_AV_SYNC` | HiSilicon only, `1`: hardware A/V sync also for streams that are not DASH, see [HiSilicon receivers](#-hisilicon-receivers) |
+| `EP3_DASH_HISI_AAC_EAC3` | HiSilicon DASH only, `1`: experimental AAC-to-E-AC-3 transcoding, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_HISI_NO_CLEAR` | HiSilicon only, `1`: no decoder buffer clears at the open and the video start |
 | `EP3_HISI_H265_TS` | HiSilicon only, `1`: H.265 Annex B without the zero byte after the PES header, with the DTS, see [HiSilicon receivers](#-hisilicon-receivers) |
 | `EP3_LPCM_FRAMES` | `2`..`12`: LPCM frames per PES packet with `-l` (default one), see [HiSilicon receivers](#-hisilicon-receivers) |

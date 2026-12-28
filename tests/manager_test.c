@@ -94,6 +94,25 @@ static void check_manager(Manager_t *manager, Context_t *context)
     track = *stored;
     assert(!manager->Command(context, MANAGER_ADD, &track));
     stored->aacbuf[0] = 42;
+    if (manager == &AudioManager || manager == &VideoManager)
+    {
+        int new_id = 8;
+        Track_t *slot = stored;
+        assert(!manager->Command(context, MANAGER_INIT_UPDATE, NULL));
+        assert(!manager->Command(context, MANAGER_GET_TRACK, &stored) && !stored);
+        assert(manager->Command(context, MANAGER_SET, &id) < 0);
+        assert(!manager->Command(context, MANAGER_END_UPDATE, NULL));
+        track.Id = new_id;
+        track.Name = "replacement";
+        track.Encoding = "test";
+        track.language = NULL;
+        track.Title = NULL;
+        track.aacbuf = NULL;
+        assert(!manager->Command(context, MANAGER_ADD, &track));
+        assert(!manager->Command(context, MANAGER_SET, &new_id));
+        assert(!manager->Command(context, MANAGER_GET_TRACK, &stored));
+        assert(stored == slot && stored->Id == new_id);
+    }
     assert(!manager->Command(context, MANAGER_DEL, NULL));
 }
 

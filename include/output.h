@@ -30,6 +30,8 @@ typedef enum {
     OUTPUT_GET_BUFFER_SIZE,
     OUTPUT_GET_VIDEO_INFO,
     OUTPUT_AUDIO_CHANNEL,
+    OUTPUT_DRAIN,
+    OUTPUT_SUSPEND_MEDIA,
 } OutputCmd_t;
 
 /* The argument of OUTPUT_AUDIO_CHANNEL points to an int with one of these:
@@ -125,6 +127,8 @@ typedef struct LinuxDvbDiag_s
     uint32_t writeTotalMs[2];
 } LinuxDvbDiag_t;
 void LinuxDvbDiag(LinuxDvbDiag_t *diag);
+struct Context_s;
+int32_t LinuxDvbBuffDrain(struct Context_s *context, const char *type);
 
 typedef struct OutputHandler_s 
 {
