@@ -485,6 +485,19 @@ static void known_picture_gets_the_event_on_position_requests(void)
     assert(!progressive_reads);
 }
 
+static void null_context_position_preserves_pending_video_info(void)
+{
+    unsigned long long reported = 0;
+
+    video_track(1920, 1080, 25000);
+    driver_answers(1920, 1080, 25000, "1\n");
+    assert(!strcmp(frame(1920, 1080, 25000, 575550), ""));
+    value_event(16, 0);
+    decoder_pts = 600000;
+    assert(!LinuxDvbPts(NULL, &reported) && reported == 600000);
+    assert(!strcmp(position(600000), VC(1920, 1080, 25000, 0)));
+}
+
 /* Without the progressive file nothing is sent for a known picture. */
 static void known_picture_without_a_flag_sends_nothing(void)
 {
@@ -658,6 +671,7 @@ int main(void)
     failures += failed("known_picture_gets_the_progressive_flag_of_the_decoder", known_picture_gets_the_progressive_flag_of_the_decoder);
     failures += failed("known_picture_gets_the_flag_on_position_requests", known_picture_gets_the_flag_on_position_requests);
     failures += failed("known_picture_gets_the_event_on_position_requests", known_picture_gets_the_event_on_position_requests);
+    failures += failed("null_context_position_preserves_pending_video_info", null_context_position_preserves_pending_video_info);
     failures += failed("known_picture_without_a_flag_sends_nothing", known_picture_without_a_flag_sends_nothing);
     failures += failed("event_and_decoder_values_are_combined", event_and_decoder_values_are_combined);
     failures += failed("silent_decoder_sends_nothing", silent_decoder_sends_nothing);
