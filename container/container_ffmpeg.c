@@ -5188,7 +5188,13 @@ static void FFMPEGThread(Context_t *context)
         }
 
         /* The list of tracks can still be due when the end has been read. */
-        if (dashTracksUpdate && (!isWaitingForFinish || dashPlayback[cAVIdx].listPending))
+        bool dashPacket = dashTracksUpdate && (!isWaitingForFinish || dashPlayback[cAVIdx].listPending);
+#ifdef HAVE_KEYFRAME_TRICK
+        /* read before the first seek of the trick play: dropped below */
+        if (trickSpeed && !trickSought)
+            dashPacket = false;
+#endif
+        if (dashPacket)
         {
             int changes = 0, dropped = 0;
 #ifdef HAVE_KEYFRAME_TRICK
@@ -8985,6 +8991,18 @@ static int dash_clock_reached(Context_t *context, int video, int64_t pts)
            pts_clock_difference((int64_t)clock, pts) >= -4500;
 }
 
+/* The trick play has cleared the decoders, their clock does not go through the
+ * period any more. It writes single keyframes, each when the one before was
+ * due: there is nothing to wait for. */
+static int dash_winding(void)
+{
+#ifdef HAVE_KEYFRAME_TRICK
+    return trickSpeed != 0;
+#else
+    return 0;
+#endif
+}
+
 static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int *changes,
                            AudioTranscoder_t *transcoder)
 {
@@ -8994,7 +9012,7 @@ static int32_t dash_update(Context_t *context, uint32_t avIdx, int initial, int 
     Track_t old_video = {0}, old_audio = {0};
     int64_t catalog = 0;
     void *stamp = __atomic_load_n(&context->playback->stamp, __ATOMIC_SEQ_CST);
-    int output_reset = state->initialized && state->stamp != stamp;
+    int output_reset = state->initialized && (state->stamp != stamp || dash_winding());
     int audio_changed, video_changed, catalog_changed, ret;
     int list_only = 0;
     unsigned int i;

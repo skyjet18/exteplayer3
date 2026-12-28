@@ -981,6 +981,21 @@ static void dash_timing_case(void)
     assert(!dash_update(&context, 0, 0, &changes, NULL) && changes == 1);
     assert(dash_timing_track(&context, 1)->Id == de->id);
 
+#ifdef HAVE_KEYFRAME_TRICK
+    /* winding: the clock stands far before the period, the keyframe is due */
+    dash_position = 4 * 90000;
+    dash_timing_track(&context, 0)->pts = 30 * 90000;
+    video->codecpar->width = 256;
+    av_dict_set(&av->metadata, "dash_catalog_generation", "20", 0);
+    assert(dash_update(&context, 0, 0, &changes, NULL) == DASH_UPDATE_WAIT && !changes);
+    trickSpeed = 4;
+    dash_video_switches = 0;
+    drains = dash_drains;
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && (changes & 2));
+    assert(dash_video_switches == 1 && dash_drains == drains);
+    assert(!dash_update(&context, 0, 0, &changes, NULL) && !changes);
+    trickSpeed = 0;
+#endif
     releaseMutex(__FILE__, __FUNCTION__, __LINE__);
     dash_position = 12 * 90000;
     dash_video_switches = dash_audio_switches = dash_drains = dash_pts_reads = 0;
