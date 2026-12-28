@@ -65,6 +65,17 @@ int8_t PlaybackDieNow(int8_t value)
     return 0;
 }
 
+uint32_t PlaybackChangeSerial(void)
+{
+    return 0;
+}
+
+void PlaybackWaitChange(uint32_t serial, int32_t timeoutMs)
+{
+    (void)serial;
+    (void)timeoutMs;
+}
+
 void E2iSendMsg(const char *format, ...)
 {
     (void)format;
