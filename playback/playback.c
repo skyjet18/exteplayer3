@@ -831,6 +831,14 @@ static int32_t PlaybackSwitchAudio(Context_t  *context, int32_t *track)
         uint8_t wasSeeking;
         uint8_t wasSwitching;
 
+        /* no track, an index that is not in the list: -1 would deselect the
+         * audio of the manager */
+        if (!track || *track < 0)
+        {
+            playback_err("switch audio: no such track\n");
+            return cERR_PLAYBACK_ERROR;
+        }
+
         /* The track that plays already (ServiceApp restores its cached track
          * right after the start): nothing to do. Without this the demuxer was
          * held (isSeeking) during the selection, which came while the DD+
