@@ -9075,11 +9075,12 @@ static int32_t container_ffmpeg_stop(Context_t *context)
 
     pcm_export_close(&pcmExport);
     free_all_stored_avcodec_context();
-    for (uint32_t n = 0; n < IPTV_AV_CONTEXT_MAX_NUM; n++)
+    uint32_t i = 0;
+    for (i = 0; i < IPTV_AV_CONTEXT_MAX_NUM; i++)
     {
-        avcodec_parameters_free(&dashPlayback[n].video);
-        avcodec_parameters_free(&dashPlayback[n].audio);
-        memset(&dashPlayback[n], 0, sizeof(dashPlayback[n]));
+        avcodec_parameters_free(&dashPlayback[i].video);
+        avcodec_parameters_free(&dashPlayback[i].audio);
+        memset(&dashPlayback[i], 0, sizeof(dashPlayback[i]));
     }
     av_freep(&dashAudioLanguage);
     av_freep(&dashAudioRole);
@@ -9087,7 +9088,6 @@ static int32_t container_ffmpeg_stop(Context_t *context)
     __atomic_store_n(&dashAudioPreferencePending, -1, __ATOMIC_RELEASE);
     dashTracksUpdate = NULL;
 
-    uint32_t i = 0;
     for(i=0; i<IPTV_AV_CONTEXT_MAX_NUM; i+=1)
     {
         if(NULL != avContextTab[i])
