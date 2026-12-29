@@ -29,6 +29,7 @@ int test_select(int count, fd_set *readable, fd_set *writable, fd_set *failed, s
 
 static const char *present[4];
 static const char *chipset;
+static const char *model;
 
 int test_access(const char *path, int mode)
 {
@@ -43,12 +44,14 @@ int test_access(const char *path, int mode)
 
 FILE *test_fopen(const char *path, const char *how)
 {
-    if (strcmp(path, "/proc/stb/info/chipset") || !chipset)
+    const char *text = !strcmp(path, "/proc/stb/info/chipset") ? chipset :
+                       !strcmp(path, "/proc/stb/info/model") ? model : NULL;
+    if (!text)
     {
         errno = ENOENT;
         return NULL;
     }
-    return fmemopen((void *)chipset, strlen(chipset), how);
+    return fmemopen((void *)text, strlen(text), how);
 }
 
 static void detected(stb_type_t expected)
@@ -69,6 +72,27 @@ static void chipset_hi3798(void) { chipset = "hi3798mv200\n"; detected(STB_HISIL
 static void chipset_upper_case(void) { chipset = "Hi3716MV430\n"; detected(STB_HISILICON); }
 static void chipset_hisi(void) { chipset = "HiSilicon 3798\n"; detected(STB_HISILICON); }
 static void chipset_broadcom(void) { chipset = "BCM7252S\n"; detected(STB_OTHER); }
+
+/* The Amlogic boxes with the GTX audio service: by the SoC, which has to be
+ * the whole line, or by the model name where the kernel names no known one. */
+static void gtx_s905x3(void) { chipset = "s905x3\n"; detected(STB_GTXCOMBO); }
+static void gtx_s905d3(void) { chipset = "s905d3\n"; detected(STB_GTXCOMBO); }
+static void gtx_s905y3(void) { chipset = "s905y3\n"; detected(STB_GTXCOMBO); }
+static void gtx_s905x2(void) { chipset = "s905x2\n"; detected(STB_GTXCOMBO); }
+static void gtx_s922x(void) { chipset = "S922X"; detected(STB_GTXCOMBO); }
+static void gtx_s905x4(void) { chipset = "S905X4\r\n"; detected(STB_GTXCOMBO); }
+static void gtx_s905x5m(void) { chipset = "s905x5m\n"; detected(STB_GTXCOMBO); }
+static void gtx_model_only(void) { model = "gtxcombo\n"; detected(STB_GTXCOMBO); }
+static void gtx_model_other_chipset(void) { chipset = "amlogic\n"; model = "gtcombo\n"; detected(STB_GTXCOMBO); }
+static void other_amlogic(void) { chipset = "s905x\n"; model = "wetek\n"; detected(STB_OTHER); }
+static void longer_chipset_name(void) { chipset = "s905x5m2\n"; detected(STB_OTHER); }
+
+static void dreambox_with_amlogic_stays_dreambox(void)
+{
+    present[0] = "/proc/stb/tpm/0/serial";
+    chipset = "s922x\n";
+    detected(STB_DREAMBOX);
+}
 
 static void vuplus_stays_vuplus(void)
 {
@@ -327,6 +351,18 @@ int main(void)
     failed += run("chipset Hi3716MV430", chipset_upper_case);
     failed += run("chipset HiSilicon", chipset_hisi);
     failed += run("chipset BCM7252S", chipset_broadcom);
+    failed += run("chipset s905x3", gtx_s905x3);
+    failed += run("chipset s905d3", gtx_s905d3);
+    failed += run("chipset s905y3", gtx_s905y3);
+    failed += run("chipset s905x2", gtx_s905x2);
+    failed += run("chipset S922X", gtx_s922x);
+    failed += run("chipset S905X4", gtx_s905x4);
+    failed += run("chipset s905x5m", gtx_s905x5m);
+    failed += run("model gtxcombo without a chipset", gtx_model_only);
+    failed += run("model gtcombo with another chipset name", gtx_model_other_chipset);
+    failed += run("another Amlogic chipset", other_amlogic);
+    failed += run("chipset name that goes on", longer_chipset_name);
+    failed += run("Dreambox with an Amlogic chipset", dreambox_with_amlogic_stays_dreambox);
     failed += run("VU+ with SDK paths", vuplus_stays_vuplus);
     failed += run("Dreambox with SDK paths", dreambox_stays_dreambox);
     failed += run("Vorbis on HiSilicon", vorbis_on_hisilicon);
