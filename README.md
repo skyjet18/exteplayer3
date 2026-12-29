@@ -2123,6 +2123,11 @@ also in OpenViX/exteplayer3)
   The same for the GT Combo (C20, model `gtcombo`), which has the same audio
   service, atvcaptain: oe-alliance-core
   [cc473e8](https://github.com/oe-alliance/oe-alliance-core/commit/cc473e8).
+  Since then by the SoC in `/proc/stb/info/chipset` (S905X2, S905X3, S905D3,
+  S905Y3, S905X4, S905X5M, S922X), so for all receivers with this driver
+  stack (`amlx3sd`, `amlx4sd`), then by the model name:
+  [9a45b81](https://github.com/oe-alliance/exteplayer3/commit/9a45b810),
+  [0bc9cd7](https://github.com/oe-alliance/exteplayer3/commit/0bc9cd7b).
   Other receivers are not affected.
 - HLS that starts with a video-only ad (Pluto TV): the audio output is
   opened when the first audio packet comes, atvcaptain:
