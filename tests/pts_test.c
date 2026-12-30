@@ -249,6 +249,41 @@ static void ssai_jump_while_running(void)
     assert(a == clock.track[0].corrected + clock.delta);
 }
 
+/* Adverts whose audio is longer or shorter than their video: both tracks of
+ * one stream jump to the origin of the next part, the video first or the audio
+ * first. The A/V offset of the stream stays, it does not add up. */
+static void advert_joins(int audio_frames, int audio_first)
+{
+    static int video, audio;
+    PtsClock clock = {0};
+    int64_t now = 0, last = -1;
+    int part, i, k;
+
+    for (part = 0; part < 8; part++)
+    {
+        const int64_t origin = HOURS(1 + part * 5 % 7);
+        for (i = 0; i < 100 || i < audio_frames; i++)
+        {
+            int64_t v = PTS_CLOCK_INVALID, a = PTS_CLOCK_INVALID;
+            now += 40000;
+            for (k = 0; k < 2; k++)
+            {
+                if (k == audio_first && i < 100)
+                    v = pts_clock_update(&clock, 0, &video, origin + i * 3600, now + k);
+                else if (k != audio_first && i < audio_frames)
+                    a = pts_clock_update(&clock, 1, &audio, origin + i * 3600, now + k);
+            }
+            if (v != PTS_CLOCK_INVALID && a != PTS_CLOCK_INVALID)
+                assert(v == a);
+            if (v != PTS_CLOCK_INVALID)
+            {
+                assert(v > last && v - last <= SECONDS(1));
+                last = v;
+            }
+        }
+    }
+}
+
 int main(void)
 {
     PtsClock clock = {0};
@@ -347,5 +382,10 @@ int main(void)
     epoch_single_track();
     epoch_preserve_timeline();
     ssai_jump_while_running();
+    advert_joins(100, 0);
+    advert_joins(104, 0);
+    advert_joins(104, 1);
+    advert_joins(96, 0);
+    advert_joins(96, 1);
     return 0;
 }

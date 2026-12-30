@@ -11,6 +11,13 @@
 /* A jump in a stream whose packets came up to this long before continues
  * from its own timestamps: the track kept running (see pts_clock_update()). */
 #define PTS_CLOCK_STALL_US 2000000
+/* Audio and video of an advert do not end together: when one track has
+ * jumped, its offset is the one of the other track too as long as that leads
+ * no further than this from where the other track would go on. */
+#define PTS_CLOCK_JOIN (INT64_C(2) * 90000)
+/* The track that jumps first goes on where the later one of both ended, up to
+ * this far after its own end: the other track would have to go back else. */
+#define PTS_CLOCK_TAIL INT64_C(27000)
 /* A track whose first timestamp is further than this from the other track
  * does not count from the same origin. Sixty seconds is where the demuxer
  * draws that line: libavformat takes a timestamp more than 60 s before the
@@ -137,12 +144,27 @@ static inline int64_t pts_clock_update(PtsClock *clock, int kind,
          * stream or one that stopped is anchored to the other track. */
         int running = !new_entry && now >= self->time_us &&
                       now - self->time_us < PTS_CLOCK_STALL_US;
-        if (!running)
+        /* The other track has made this jump already: one offset for both
+         * keeps them as the stream has them. Each going on from its own end
+         * moved the sound by the difference of the ends, and it added up
+         * from advert to advert. */
+        if (other->ready && now - other->time_us < PTS_CLOCK_STALL_US &&
+            pts_clock_abs(raw + other->offset - target) <= PTS_CLOCK_JOIN)
         {
+            target = raw + other->offset;
+            self->trusted = 1;
+        }
+        else
+        {
+            int64_t tail = other->corrected + other->step - target;
             /* Never cross-anchor either track's very first timestamp. */
-            self->trusted = fresh && clock->delta_ready;
-            if (self->trusted)
+            if (!running)
+                self->trusted = fresh && clock->delta_ready;
+            if (!running && self->trusted)
                 target = other->corrected + (kind ? clock->delta : -clock->delta);
+            else if (other->ready && now - other->time_us < PTS_CLOCK_STALL_US &&
+                     tail > 0 && tail <= PTS_CLOCK_TAIL)
+                target += tail;
         }
         entry->offset = target - raw;
         clock->stable = 0;
