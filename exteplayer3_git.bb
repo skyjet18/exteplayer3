@@ -64,7 +64,7 @@ output/writer/sh4/pcm.c \
 output/writer/sh4/vc1.c \
 output/writer/sh4/wma.c \
 output/writer/sh4/wmv.c ", " \
-output/linuxdvb_mipsel.c \
+output/linuxdvb_mipsel.c output/bcm_ao.c \
 output/writer/mipsel/*.c ", d)}"
 
 # Dreambox One/Two (Amlogic): video through the DreamNextGen backend, as

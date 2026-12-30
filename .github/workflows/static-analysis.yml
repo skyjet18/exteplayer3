@@ -253,7 +253,7 @@ jobs:
         bear --output "$OUT/bear.json" -- sh tests/build.sh "$RUNNER_TEMP/exteplayer3-host"
         mkdir -p "$OUT/db"
         python3 "$SA" compdb "$OUT/bear.json" . "$OUT/db/compile_commands.json" \
-          output/linuxdvb_mipsel.c output/writer/mipsel/*.c output/linuxdvb_sh4.c output/writer/sh4/*.c \
+          output/linuxdvb_mipsel.c output/bcm_ao.c output/writer/mipsel/*.c output/linuxdvb_sh4.c output/writer/sh4/*.c \
           2>&1 | tee "$OUT/sources.txt"
         test -s "$OUT/db/compile_commands.json"
 

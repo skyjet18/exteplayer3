@@ -33,6 +33,7 @@
 
 #include "misc.h"
 #include "writer.h"
+#include "bcm_ao.h"
 #include "common.h"
 #include "debug.h"
 
@@ -423,6 +424,10 @@ Writer_t* getWriter(char* encoding)
     if (STB_GTXCOMBO == GetSTBType() && 0 == strcmp(encoding, WriterAudioTrueHD.caps->textEncoding))
     {
         return &WriterAudioTrueHD;
+    }
+    if (0 == strcmp(encoding, BCM_AO_TRUEHD))
+    {
+        return &WriterAudioBcmAoTrueHD;
     }
 
     writer_printf(1, "%s: no writer found for \"%s\"\n", __func__, encoding);

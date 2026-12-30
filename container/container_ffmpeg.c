@@ -63,6 +63,7 @@
 
 #include "common.h"
 #include "misc.h"
+#include "bcm_ao.h"
 #include "debug.h"
 #include "aac.h"
 #include "pcm.h"
@@ -1998,6 +1999,7 @@ static char* VideoCodec2Encoding(int32_t codec_id, int32_t *version)
 }
 
 static int TrueHDPassthrough(void);
+static int BcmPassthrough(void);
 
 static char* Codec2Encoding(int32_t codec_id, int32_t media_type, uint8_t *extradata, int extradata_size, int profile, int32_t *version)
 {
@@ -2062,9 +2064,12 @@ static char* Codec2Encoding(int32_t codec_id, int32_t media_type, uint8_t *extra
         return "A_IPCM";
     /* decoded to PCM, except on the GTX Combo: its audio service plays
      * TrueHD/MLP as PCM or HBR passthrough by the TrueHD setting of enigma2;
+     * and on Broadcom receivers that can pass TrueHD on (output/bcm_ao.c);
      * still decoded there for -K and when it is to be transcoded */
     case AV_CODEC_ID_TRUEHD:
     case AV_CODEC_ID_MLP:
+        if (AV_CODEC_ID_TRUEHD == codec_id && BcmPassthrough())
+            return BCM_AO_TRUEHD;
         return TrueHDPassthrough() ? "A_TRUEHD" : "A_IPCM";
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 21, 100)
     /* no receiver decodes AC-4: always the software decoder */
@@ -4203,6 +4208,15 @@ void truehd_ac3_transcoder_set(const int32_t val)
 static int TrueHDPassthrough(void)
 {
     return STB_GTXCOMBO == GetSTBType() && !pcm_audio_export_enabled && !truehd_ac3_transcode;
+}
+
+/* TrueHD as it is on Broadcom receivers (output/bcm_ao.c): not for -s (stereo
+ * downmix), -K and transcoding */
+static int BcmPassthrough(void)
+{
+    if (pcm_audio_export_enabled || stereo_software_decoder || truehd_ac3_transcode)
+        return 0;
+    return BcmAoAvailable();
 }
 
 /* the encoders of the linked FFmpeg: AUDIO_XCODE_AC3 | AUDIO_XCODE_AAC | AUDIO_XCODE_EAC3 */
@@ -8357,6 +8371,12 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                                       (uint8_t *)get_codecpar(stream)->extradata, \
                                       (int)get_codecpar(stream)->extradata_size, \
                                       (int)get_codecpar(stream)->profile, &version);
+
+            /* the HDMI output runs at 192 kHz for it: not for 44.1, 88.2 and 176.4 kHz */
+            if (encoding != NULL && !strcmp(encoding, BCM_AO_TRUEHD) && get_codecpar(stream)->sample_rate % 48000)
+            {
+                encoding = "A_IPCM";
+            }
 
             if(encoding != NULL && !strncmp(encoding, "A_IPCM", 6) && insert_pcm_as_lpcm)
             {

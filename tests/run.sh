@@ -9,7 +9,7 @@ trap 'rm -f "$tmp/manager" "$tmp/container" "$tmp/output" "$tmp/dvb" "$tmp/pts" 
 # read back with its decoder; LeakSanitizer checks the encoder of each picture.
 ${CC:-cc} -g -fsanitize=address,undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/png_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/png_test.c tools/debug.c tests/bcm_ao_stub.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavcodec/libavcodec.a" \
     "$FFMPEG_BUILD/libswresample/libswresample.a" "$FFMPEG_BUILD/libavutil/libavutil.a" \
     -lm -ldl ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/png"
@@ -25,7 +25,7 @@ rm -f "$tmp/drm_key16"
 # and the video writer on OUTPUT_SWITCH "video", none after the stop.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/dvb_restart_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/dvb_restart"
+    tests/dvb_restart_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/dvb_restart"
 timeout 20 "$tmp/dvb_restart"
 rm -f "$tmp/dvb_restart"
 # The stop of the DVB decoders: once per device for OUTPUT_STOP and
@@ -33,14 +33,14 @@ rm -f "$tmp/dvb_restart"
 # a late audio track after the stop.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/decoder_stop_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/decoder_stop"
+    tests/decoder_stop_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/decoder_stop"
 timeout 20 "$tmp/decoder_stop"
 rm -f "$tmp/decoder_stop"
 # The stop and close of the DVB output while a thread of the player sleeps
 # in a poll of the driver (stub poll that sleeps, -b event thread).
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/close_order_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/close_order"
+    tests/close_order_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/close_order"
 timeout 30 "$tmp/close_order"
 rm -f "$tmp/close_order"
 # The stop of the DVB decoders before the _exit() of the stop signal
@@ -48,7 +48,7 @@ rm -f "$tmp/close_order"
 # device closed already and the event thread in a poll.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/fallback_stop_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/fallback_stop"
+    tests/fallback_stop_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/fallback_stop"
 timeout 30 "$tmp/fallback_stop"
 rm -f "$tmp/fallback_stop"
 # The live start hold: the default of the box taken by the play thread, and
@@ -59,14 +59,14 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/live_sync_test.c tools/*.c \
+    tests/live_sync_test.c tools/*.c tests/bcm_ao_stub.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/live_sync"
 timeout 20 "$tmp/live_sync"
 rm -f "$tmp/live_sync"
 for test in manager container output dvb pts pcm_export playback buffering writer_wait; do
-    sources="tests/${test}_test.c tools/debug.c"
+    sources="tests/${test}_test.c tools/debug.c tests/bcm_ao_stub.c"
     if [ "$test" = manager ]; then
         sources="$sources manager/manager.c manager/audio.c manager/video.c manager/subtitle.c"
     fi
@@ -111,7 +111,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/net_stall_test.c tools/*.c output/writer/common/misc.c \
+    tests/net_stall_test.c tools/*.c tests/bcm_ao_stub.c output/writer/common/misc.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/net_stall"
@@ -123,7 +123,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/open_retry_test.c tools/*.c output/writer/common/misc.c \
+    tests/open_retry_test.c tools/*.c tests/bcm_ao_stub.c output/writer/common/misc.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/open_retry"
@@ -135,7 +135,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/buffered_seek_test.c tools/*.c output/writer/common/misc.c \
+    tests/buffered_seek_test.c tools/*.c tests/bcm_ao_stub.c output/writer/common/misc.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/buffered_seek"
@@ -147,7 +147,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/play_thread_test.c tools/debug.c tools/pcm_export.c tools/hevc_hdr.c \
+    tests/play_thread_test.c tools/debug.c tests/bcm_ao_stub.c tools/pcm_export.c tools/hevc_hdr.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/play_thread"
@@ -172,7 +172,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 # DTS core frames padded to a multiple of four bytes: the writer with the box
 # type and EP3_DTS_PAD of the case, then the frame helpers on their own.
 $cc -g -fsanitize=address,undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/dts_pad_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/dts_pad_test.c tools/debug.c tests/bcm_ao_stub.c \
     output/writer/common/pes.c -Wl,--gc-sections -pthread -o "$tmp/dts_pad"
 ASAN_OPTIONS=detect_leaks=0 timeout 20 "$tmp/dts_pad"
 $cc -g -fsanitize=address,undefined -Iinclude tests/dts_frame_test.c -o "$tmp/dts_frame"
@@ -192,12 +192,12 @@ export ASAN_OPTIONS=detect_leaks=0
 # mode from stubbed /proc files and a clock moved by the test.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/eac3_restart_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/eac3_restart"
+    tests/eac3_restart_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/eac3_restart"
 timeout 20 "$tmp/eac3_restart"
 # The position of the DVB output with a driver whose VIDEO_GET_PTS stays 0.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/video_pts_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/video_pts"
+    tests/video_pts_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/video_pts"
 timeout 20 "$tmp/video_pts"
 # Software decoded audio of the play thread with a decoder of the test that
 # fails on single frames: the packets after the error still go to it.
@@ -205,14 +205,14 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/audio_decode_error_test.c tools/debug.c tools/pcm_export.c tools/hevc_hdr.c \
+    tests/audio_decode_error_test.c tools/debug.c tests/bcm_ao_stub.c tools/pcm_export.c tools/hevc_hdr.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/audio_decode_error"
 timeout 20 "$tmp/audio_decode_error"
 # Output follow-up: the writers with allocations that fail (malloc() of these
 # sources is the one of the test), and a leak check of the buffering queue.
-sources="tests/writers_alloc_test.c tools/debug.c output/writer/common/pes.c output/writer/common/misc.c"
+sources="tests/writers_alloc_test.c tools/debug.c tests/bcm_ao_stub.c output/writer/common/pes.c output/writer/common/misc.c"
 sources="$sources output/writer/common/writer.c"
 sources="$sources output/writer/mipsel/h264.c output/writer/mipsel/h265.c output/writer/mipsel/aac.c"
 sources="$sources output/writer/mipsel/vc1.c output/writer/mipsel/wmv.c output/writer/mipsel/pcm.c output/writer/mipsel/lpcm.c"
@@ -229,33 +229,33 @@ ASAN_OPTIONS=detect_leaks=1 timeout 20 "$tmp/strbuffer"
 # The DTS-HD bypass mode: the ioctls of the DVB output before the first DTS frame.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/dts_hd_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/dts_hd"
+    tests/dts_hd_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/dts_hd"
 timeout 20 "$tmp/dts_hd"
 # The AMR writer of the hardware path with and without codec data.
 $cc -g -fsanitize=address,undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/amr_writer_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/amr_writer_test.c tools/debug.c tests/bcm_ao_stub.c \
     output/writer/common/pes.c output/writer/common/misc.c -Wl,--gc-sections -pthread -o "$tmp/amr_writer"
 timeout 20 "$tmp/amr_writer"
 # Left, stereo or right of dual mono audio: AUDIO_CHANNEL_SELECT around the
 # decoder starts and the stop of the DVB output.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/audio_channel_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/audio_channel"
+    tests/audio_channel_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/audio_channel"
 timeout 20 "$tmp/audio_channel"
 $cc -g -fsanitize=address,undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/buffering_leak_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/buffering_leak_test.c tools/debug.c tests/bcm_ao_stub.c \
     -Wl,--gc-sections -pthread -o "$tmp/buffering_leak"
 ASAN_OPTIONS=detect_leaks=1 timeout 20 "$tmp/buffering_leak"
 # HiSilicon receivers: the detection with stubbed box files, the write of the
 # buffering thread to a stubbed device, the BCMA audio writer, and the optional
 # software playback clock with a clock moved by its own sleeps.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/hisilicon_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/hisilicon_test.c tools/debug.c tests/bcm_ao_stub.c \
     output/writer/common/writer.c output/writer/common/pes.c output/writer/mipsel/bcma.c \
     external/ffmpeg/src/xiph.c -Wl,--gc-sections -pthread -o "$tmp/hisilicon"
 timeout 20 "$tmp/hisilicon"
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/pacing_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/pacing_test.c tools/debug.c tests/bcm_ao_stub.c \
     -Wl,--gc-sections -pthread -o "$tmp/pacing"
 timeout 20 "$tmp/pacing"
 # The lead limit against the decoder clocks (EP3_LEAD_LIMIT_MS) with a test
@@ -263,14 +263,14 @@ timeout 20 "$tmp/pacing"
 # clock that stands, seek, a new run after a seek or a jump, stop, held
 # through a pause, trick play, one log line per hold.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/lead_limit_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/lead_limit_test.c tools/debug.c tests/bcm_ao_stub.c \
     -Wl,--gc-sections -pthread -o "$tmp/lead_limit"
 timeout 20 "$tmp/lead_limit"
 # The start buffer of a live http TS: held until 2 s of media, a burst at
 # once, the time and size limits, read errors and a new clock; ASan for the
 # held packets.
 $cc -g -fsanitize=address,undefined -Wall -Werror -Wno-deprecated-declarations -Iinclude -Iexternal \
-    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/live_preroll_test.c tools/debug.c \
+    -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" tests/live_preroll_test.c tools/debug.c tests/bcm_ao_stub.c \
     -pthread "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libavutil/libavutil.a" \
     -lm -ldl ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/live_preroll"
 ASAN_OPTIONS=detect_leaks=1 timeout 20 "$tmp/live_preroll"
@@ -278,14 +278,14 @@ rm -f "$tmp/live_preroll"
 # The fallback frame rate of the video decoder, with a node of the test.
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/fallback_framerate_test.c tools/debug.c -Wl,--gc-sections -pthread -o "$tmp/fallback_framerate"
+    tests/fallback_framerate_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/fallback_framerate"
 timeout 20 "$tmp/fallback_framerate"
 # -L LOG_TIME and the ring of the last lines.
 $cc -g -fsanitize=address,undefined -Wall -Iinclude -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/log_ring_test.c tools/debug.c -pthread -o "$tmp/log_ring"
+    tests/log_ring_test.c tools/debug.c tests/bcm_ao_stub.c -pthread -o "$tmp/log_ring"
 (cd "$tmp" && timeout 20 ./log_ring)
 for test in subtitle writers buffering_chunk progressive; do
-    sources="tests/${test}_test.c tools/debug.c"
+    sources="tests/${test}_test.c tools/debug.c tests/bcm_ao_stub.c"
     sanitizers=undefined
     libs=""
     if [ "$test" = subtitle ]; then
@@ -316,7 +316,7 @@ for test in subtitle writers buffering_chunk progressive; do
     timeout 20 "$tmp/$test"
 done
 # The SPS level limit of the H.264 writer with the default of a MIPS build.
-sources="tests/h264_level_test.c tools/debug.c output/writer/common/pes.c output/writer/common/misc.c"
+sources="tests/h264_level_test.c tools/debug.c tests/bcm_ao_stub.c output/writer/common/pes.c output/writer/common/misc.c"
 sources="$sources output/writer/mipsel/h264.c output/writer/mipsel/writer.c"
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -DH264_LEVEL41_DEFAULT=1 \
     -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" $sources \
@@ -327,7 +327,7 @@ timeout 20 "$tmp/h264_level"
 # or only in the samples, through the H.264 writer: each set once and
 # without trailing zeros, every frame decodes from what it wrote.
 python3 tests/h264_avcc_mp4.py "$FFMPEG_BUILD/ffmpeg" "$tmp" > /dev/null
-sources="tests/h264_avcc_test.c tools/debug.c output/writer/common/pes.c output/writer/common/misc.c"
+sources="tests/h264_avcc_test.c tools/debug.c tests/bcm_ao_stub.c output/writer/common/pes.c output/writer/common/misc.c"
 sources="$sources output/writer/mipsel/h264.c output/writer/mipsel/writer.c"
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections -Wno-deprecated-declarations \
     -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" $sources \
@@ -363,7 +363,7 @@ ASAN_OPTIONS=detect_leaks=1 timeout 20 "$tmp/sh4_writers"
 $cc -g -fsanitize=leak,undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/container_open_test.c tools/debug.c tools/pcm_export.c \
+    tests/container_open_test.c tools/debug.c tests/bcm_ao_stub.c tools/pcm_export.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/container_open"
@@ -372,7 +372,7 @@ timeout 20 "$tmp/container_open"
 $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels \
     -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/video_info_test.c tools/debug.c manager/manager.c manager/audio.c manager/video.c manager/subtitle.c \
+    tests/video_info_test.c tools/debug.c tests/bcm_ao_stub.c manager/manager.c manager/audio.c manager/video.c manager/subtitle.c \
     -Wl,--gc-sections -pthread ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/video_info"
 timeout 20 "$tmp/video_info"
 # Software decoded audio of the play thread, from a demuxer and a decoder of
@@ -381,7 +381,7 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
     -Dff_mpeg4audio_channels=exteplayer3_mpeg4audio_channels external/ffmpeg/src/mpeg4audio.c \
     -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
-    tests/audio_pts_test.c tools/debug.c tools/pcm_export.c tools/hevc_hdr.c \
+    tests/audio_pts_test.c tools/debug.c tests/bcm_ao_stub.c tools/pcm_export.c tools/hevc_hdr.c \
     -Wl,--gc-sections -pthread "$FFMPEG_BUILD/libavformat/libavformat.a" \
     "$FFMPEG_BUILD/libavcodec/libavcodec.a" "$FFMPEG_BUILD/libswresample/libswresample.a" \
     "$FFMPEG_BUILD/libavutil/libavutil.a" -lm ${FFMPEG_EXTRA_LIBS:-} -o "$tmp/audio_pts"
@@ -398,7 +398,7 @@ $cc -g -Werror=implicit-function-declaration -Werror=int-conversion \
     container/container.c container/container_ffmpeg.c \
     manager/manager.c manager/audio.c manager/video.c manager/subtitle.c \
     playback/playback.c output/output.c output/output_subtitle.c output/graphic_subtitle.c \
-    output/linuxdvb_mipsel.c output/dream_video.c output/linuxdvb_buffering.c \
+    output/linuxdvb_mipsel.c output/bcm_ao.c output/dream_video.c output/linuxdvb_buffering.c \
     output/writer/common/pes.c output/writer/common/misc.c output/writer/common/writer.c \
     output/writer/mipsel/*.c external/ffmpeg/src/bitstream.c \
     external/ffmpeg/src/latmenc.c external/ffmpeg/src/mpeg4audio.c \
