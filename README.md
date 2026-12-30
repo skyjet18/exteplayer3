@@ -1252,6 +1252,21 @@ produce at least 250 ms of contiguous selected-tone PCM within five seconds,
 retain presentation progress and recover when returning to the original track.
 The host output is not a test of physical receiver/DVB audio hardware.
 
+Adverts are covered by `tests/hls_adverts.py` with a player that captures both
+audio and video PES (`HOST_AUDIO_OUTPUT`, `HOST_VIDEO_OUTPUT`). Its parts count
+from different origins, as those of a server that inserts adverts, with and
+without EXT-X-DISCONTINUITY and as one MPEG-TS; every frame written is looked
+up in the source, so a frame that is missing or an A/V offset that is not the
+one of the source fails:
+
+```sh
+python3 tests/hls_adverts.py \
+  --player /path/to/test-output/exteplayer3-capture \
+  --ffmpeg "$FFMPEG_BUILD/ffmpeg" \
+  --audio-output /path/to/test-output/audio.pes \
+  --video-output /path/to/test-output/video.pes
+```
+
 The original PCM-only fixture did not cover duplicate IDs under legacy format
 aliases or the normal compressed-audio writer. The expanded fixture supports
 `--multiple` (three qualities), `--video-first`, `--quality auto|lowest|all`
