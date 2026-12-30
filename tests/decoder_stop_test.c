@@ -265,6 +265,45 @@ static void stop_in_slow_motion(void)
     assert(count(VIDEO_FD, VIDEO_SLOWMOTION) == 2);
 }
 
+static int first(int fd, unsigned long request)
+{
+    int i;
+    for (i = 0; i < request_count && (requests[i].fd != fd || requests[i].request != request); i++)
+        ;
+    return i;
+}
+
+/* Ended before the decoders stop, or the driver oopses at the next start. */
+static void stop_in_fast_forward(bool audio_first)
+{
+    start();
+    playback.isForwarding = 1;
+    playback.Speed = 4;
+    both(OUTPUT_FASTFORWARD);
+    assert(count(VIDEO_FD, VIDEO_FAST_FORWARD) == 1);
+    if (audio_first)
+        assert(!Command(&context, OUTPUT_STOP, "audio"));
+    both(OUTPUT_STOP);
+    assert(count(VIDEO_FD, VIDEO_FAST_FORWARD) >= 2);
+    requests[first(VIDEO_FD, VIDEO_FAST_FORWARD)].request = 0;
+    assert(first(VIDEO_FD, VIDEO_FAST_FORWARD) < first(VIDEO_FD, VIDEO_STOP));
+    assert(first(VIDEO_FD, VIDEO_FAST_FORWARD) < first(AUDIO_FD, AUDIO_STOP));
+}
+static void stop_in_fast_forward_video_first(void) { stop_in_fast_forward(false); }
+static void stop_in_fast_forward_audio_first(void) { stop_in_fast_forward(true); }
+
+/* No audio decoder that runs: refused, nothing for the driver to start. */
+static void fast_forward_without_audio(void)
+{
+    assert(!pthread_mutex_init(&LinuxDVBmutex, NULL));
+    assert(!Command(&context, OUTPUT_OPEN, "video"));
+    assert(!Command(&context, OUTPUT_PLAY, "video"));
+    playback.isForwarding = 1;
+    playback.Speed = 4;
+    assert(Command(&context, OUTPUT_FASTFORWARD, "video") < 0);
+    assert(count(VIDEO_FD, VIDEO_FAST_FORWARD) == 0);
+}
+
 /* The switch stops and starts the audio decoder, the stop after it once more. */
 static void stop_after_audio_switch(void)
 {
@@ -399,6 +438,9 @@ int main(void)
     failed += run("close without a play", close_without_play);
     failed += run("stop while paused", stop_while_paused);
     failed += run("stop in slow motion", stop_in_slow_motion);
+    failed += run("stop in fast forward", stop_in_fast_forward_video_first);
+    failed += run("stop in fast forward, audio first", stop_in_fast_forward_audio_first);
+    failed += run("fast forward without audio", fast_forward_without_audio);
     failed += run("stop after an audio switch", stop_after_audio_switch);
     failed += run("stop after a video switch", stop_after_video_switch);
     failed += run("stop after a failed DASH switch", failed_dash_switch);

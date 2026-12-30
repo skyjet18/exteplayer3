@@ -978,10 +978,12 @@ static int DreamVideoCommand(void *_context, OutputCmd_t cmd, void *arg)
                 return DreamVideoPause(arg, 1);
         }
         return 0;
+    case OUTPUT_FASTFORWARD:
+        /* no smooth fast forward: it winds on keyframes */
+        return context->playback->isForwarding ? cERR_DREAMVIDEO_ERROR : cERR_DREAMVIDEO_NO_ERROR;
     case OUTPUT_AVSYNC:
     case OUTPUT_SLOWMOTION:
     case OUTPUT_AUDIOMUTE:
-    case OUTPUT_FASTFORWARD:
     case OUTPUT_REVERSE:
     case OUTPUT_DISCONTINUITY_REVERSE:
     case OUTPUT_GET_FRAME_COUNT:

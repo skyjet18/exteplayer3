@@ -165,6 +165,8 @@ static int64_t videoClockMax = INVALID_PTS_VALUE;  /* highest PTS since then */
 static int64_t videoClockStartUs;                  /* when videoClockBase is shown */
 static int64_t videoClockShown = 0;
 static uint32_t videoClockClears = 0;
+static int videoClockSpeed = 1;                    /* smooth fast forward */
+static bool videoClockStarved = false;             /* no video taken in it */
 
 static bool VideoLeadOn(void)
 {
@@ -194,7 +196,7 @@ static int64_t VideoClockPositionLocked(int64_t now)
 {
     if (videoClockBase != INVALID_PTS_VALUE && now >= videoClockStartUs)
     {
-        int64_t pos = videoClockBase + (now - videoClockStartUs) * 9 / 100;
+        int64_t pos = videoClockBase + (now - videoClockStartUs) * videoClockSpeed * 9 / 100;
         videoClockShown = pos < videoClockMax ? pos : videoClockMax;
     }
     return videoClockShown;
@@ -206,6 +208,27 @@ static int64_t VideoClockPosition(void)
     int64_t shown = VideoClockPositionLocked(AudioClockNowUs());
     pthread_mutex_unlock(&videoClockMutex);
     return shown;
+}
+
+/* With EP3_FAKE_FAST_FORWARD=1 (and the lead) the decoder plays at the speed of
+ * the fast forward; without it that is refused, as by an output without it.
+ * With 2 it takes no more video meanwhile and plays what it has. */
+static int VideoClockFastForward(int speed)
+{
+    const char *env = getenv("EP3_FAKE_FAST_FORWARD");
+    if (speed && (!VideoLeadOn() || isBufferedOutput || !env || (strcmp(env, "1") && strcmp(env, "2"))))
+        return cERR_LINUXDVB_ERROR;
+    pthread_mutex_lock(&videoClockMutex);
+    int64_t now = AudioClockNowUs();
+    if (videoClockBase != INVALID_PTS_VALUE)
+    {
+        videoClockBase = VideoClockPositionLocked(now);
+        videoClockStartUs = now;
+    }
+    videoClockSpeed = speed ? speed : 1;
+    videoClockStarved = speed && !strcmp(env, "2");
+    pthread_mutex_unlock(&videoClockMutex);
+    return cERR_LINUXDVB_NO_ERROR;
 }
 
 /* Takes video of this PTS once it is no more than the lead ahead of the position.
@@ -229,8 +252,8 @@ static void VideoClockWrite(int64_t pts)
             videoClockMax = INVALID_PTS_VALUE;
             videoClockStartUs = now;
         }
-        int64_t ahead = pts - (videoClockBase + (now - videoClockStartUs) * 9 / 100);
-        if (ahead <= videoLeadMs * 90LL)
+        int64_t ahead = pts - (videoClockBase + (now - videoClockStartUs) * videoClockSpeed * 9 / 100);
+        if (ahead <= videoLeadMs * 90LL && !videoClockStarved)
         {
             if (videoClockMax == INVALID_PTS_VALUE || pts > videoClockMax)
                 videoClockMax = pts;
@@ -725,6 +748,10 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
     }
     case OUTPUT_SLOWMOTION: {
         return LinuxDvbSlowMotion(context, (char*)argument);
+    }
+    case OUTPUT_FASTFORWARD: {
+        return strcmp("video", (char*)argument) ? cERR_LINUXDVB_NO_ERROR :
+               VideoClockFastForward(context->playback->isForwarding ? context->playback->Speed : 0);
     }
     case OUTPUT_AUDIOMUTE: {
         return LinuxDvbAudioMute(context, (char*)argument);

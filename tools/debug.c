@@ -193,12 +193,16 @@ void log_ring_dump(const char *reason)
 	(void)unused;
 }
 
+void (*log_ring_crash_cb)(void) = NULL;
+
 static void log_ring_crash(int sig)
 {
 	static const char head[] = "exteplayer3: the last lines, ended by a crash signal (see the kernel log)\n";
 	int fd = open(log_ring_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	ssize_t unused = 0;
 
+	if (log_ring_crash_cb)
+		log_ring_crash_cb();
 	if (fd >= 0)
 	{
 		unused = write(fd, head, sizeof(head) - 1);

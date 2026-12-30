@@ -29,7 +29,13 @@ of the picture when the winding starts):
   sends data from before the range asked for (Xtream catch-up): the first
   step ends it, PLAYBACK_TRICK_FAILED and EPLAYER3_EXTENDED again with
   "trick":0, the picture stays, c answers at once, winding is refused then;
-- with -v (live TS mode) the trick play is refused.
+- with -v (live TS mode) the trick play is refused;
+- smooth fast forward (a decoder with a fast forward of its own, all above is
+  one without it): f4 and f8 write P pictures too, no audio, the position
+  runs at the speed; f16 goes on with keyframes, f4 back to all pictures; c,
+  a pause, a seek and b8 end it; EP3_SMOOTH_FF=0 turns it off;
+- a decoder that takes no data in it: the winding goes on with keyframes
+  before the picture stands, f4 is on keyframes at once from then on, f2 not.
 
 usage: trick_play.py --player PLAYER --ffmpeg FFMPEG --video-output PATH --audio-output PATH
 the paths are the HOST_VIDEO_OUTPUT / HOST_AUDIO_OUTPUT compiled into PLAYER;
@@ -450,6 +456,159 @@ def fake_range(args, media, after):
           f"(PLAYBACK_TRICK_FAILED, EPLAYER3_EXTENDED trick 0), stands at {stand} ms, {how}, b8 refused then")
 
 
+def smooth(args, media, lead):
+    """the decoder plays every frame at the speed (EP3_FAKE_FAST_FORWARD)"""
+    video, audio = Path(args.video_output), Path(args.audio_output)
+    name = f"smooth, lead {lead} ms"
+    env = dict(os.environ, EP3_FAKE_VIDEO_LEAD=lead, EP3_FAKE_FAST_FORWARD="1", EP3_SMOOTH_FF="8")
+
+    def runs_at(positions, seconds, speed, what):
+        assert positions == sorted(positions), (name, what, "position not rising", positions)
+        moved = (positions[-1] - positions[0]) / 1000
+        assert speed * seconds * 0.6 <= moved <= speed * seconds * 1.2, (name, what, "not at the speed", positions)
+
+    player = integration.Player(args.player, "-L", "FFMPEG_DEBUG_LEVEL:10", str(media), env=env)
+    run = Run(player, video, audio)
+    try:
+        player.wait("PLAYBACK_PLAY")
+        time.sleep(3)
+        for command, speed in (("f4", 4), ("f8", 8)):
+            before = run.position()
+            positions, pes, audio_bytes = wound(run, command, 2)
+            types = picture_types(pes)
+            assert before <= positions[0] <= before + 1500 * speed, (name, command, before, positions)
+            runs_at(positions, 2, speed, command)
+            # with a long lead all may be written already
+            assert not types or 2 in types, (name, command, "keyframes only", types[:40])
+            assert types or lead == "20000", (name, command, "nothing written")
+            assert audio_bytes == 0, (name, command, "audio written", audio_bytes)
+            print(f"PASS {name} {command}: {before} ms, {positions[0]} -> {positions[-1]} ms in 2 s, "
+                  f"{len(types)} pictures, no audio")
+
+        # above the limit on keyframes, and back
+        positions, pes, _ = wound(run, "f16", 1.5)
+        types = picture_types(pes)
+        assert types and set(types) == {1}, (name, "f16: not only keyframes", types[:40])
+        shown = run.position()
+        reply = run.answer("gf 10", "PLAYBACK_SEEK_ABS")
+        assert reply["sts"] == 0, reply
+        time.sleep(1.5)
+        after = run.track(1)
+        assert 9000 <= after[0] <= 13500, (name, "gf 10 while f16", after)
+        reply = run.answer("f16", "PLAYBACK_FASTFORWARD")
+        assert reply["sts"] == 0, reply
+        time.sleep(1)
+        shown = run.position()
+        positions, _, audio_bytes = wound(run, "f4", 2)
+        assert shown - 1500 <= positions[0] <= shown + 10000, (name, "f4 after f16", shown, positions)
+        runs_at(positions, 2, 4, "f4 after f16")
+        assert audio_bytes == 0, (name, "f4 after f16: audio written", audio_bytes)
+        print(f"PASS {name} f16 on keyframes, f4 on all pictures again: {shown} ms, "
+              f"{positions[0]} -> {positions[-1]} ms")
+
+        # every way out plays on at the picture on screen, with audio
+        for way in ("c", "p", "kc 5"):
+            reply = run.answer("gf 10", "PLAYBACK_SEEK_ABS")
+            assert reply["sts"] == 0, reply
+            time.sleep(1.5)
+            reply = run.answer("f4", "PLAYBACK_FASTFORWARD")
+            assert reply["sts"] == 0, reply
+            time.sleep(1.5)
+            shown = run.position()
+            if way == "p":
+                reply = run.answer("p", "PLAYBACK_PAUSE")
+                assert reply["sts"] == 0, reply
+                time.sleep(0.7)
+                stands(run, f"{name} pause")
+            if way == "kc 5":
+                reply = run.answer(way, "PLAYBACK_SEEK")
+                assert reply["sts"] == 0, reply
+            else:
+                run.resume(f"{name} {way}")
+            time.sleep(1)
+            a0 = size(audio)
+            after = run.track(1.5)
+            more = 5000 if way == "kc 5" else 0
+            assert shown + more - 1500 <= after[0] <= shown + more + 4000, (name, way, "not at the picture", shown, after)
+            runs_at(after, 1.5, 1, way)
+            assert size(audio) > a0, (name, way, "no audio")
+            print(f"PASS {name} f4, then {way}: from {shown} ms plays {after[0]} -> {after[-1]} ms with audio")
+
+        reply = run.answer("f4", "PLAYBACK_FASTFORWARD")
+        assert reply["sts"] == 0, reply
+        time.sleep(3)
+        positions, pes, _ = wound(run, "b8", 1.5)
+        assert positions == sorted(positions, reverse=True), (name, "b8 after f4", positions)
+        assert set(picture_types(pes)) <= {1}, (name, "b8 after f4: not on keyframes")
+        run.resume(f"{name} c after b8")
+
+        # to the end: the playback ends as without winding
+        time.sleep(1)
+        run.answer("gf 75", "PLAYBACK_SEEK_ABS")
+        time.sleep(1.5)
+        run.answer("f8", "PLAYBACK_FASTFORWARD")
+        player.process.wait(timeout=20)
+        print(f"PASS {name} b8 after f4 on keyframes, f8 to the end: the player ends")
+    except BaseException:
+        text = stopped_log(player)
+        print(f"player exit {player.process.poll()}, messages {player.messages[-20:]}\ntrick lines:\n  "
+              + "\n  ".join(trick_lines(text)[-60:]), file=sys.stderr)
+        raise
+    finally:
+        if player.process.poll() is None:
+            player.stop()
+
+    player = integration.Player(args.player, str(media), env=dict(env, EP3_SMOOTH_FF="0"))
+    run = Run(player, video, audio)
+    try:
+        player.wait("PLAYBACK_PLAY")
+        time.sleep(2)
+        _, pes, _ = wound(run, "f8", 1.5)
+        types = picture_types(pes)
+        assert types and set(types) == {1}, (name, "EP3_SMOOTH_FF=0: not only keyframes", types[:40])
+        print(f"PASS {name} EP3_SMOOTH_FF=0: f8 on keyframes")
+    finally:
+        player.stop()
+
+    if lead != "20000":
+        return
+    player = integration.Player(args.player, "-L", "FFMPEG_DEBUG_LEVEL:10", str(media),
+                                env=dict(env, EP3_FAKE_FAST_FORWARD="2", EP3_SMOOTH_FF="4"))
+    run = Run(player, video, audio)
+    try:
+        player.wait("PLAYBACK_PLAY")
+        time.sleep(3)
+        reply = run.answer("f4", "PLAYBACK_FASTFORWARD")
+        assert reply["sts"] == 0, reply
+        positions = run.track(3)
+        runs_at(positions, 3, 4, "starved, the buffered video")
+        positions = run.track(5)
+        assert positions == sorted(positions) and positions[-1] >= 28000, (name, "starved: stands", positions)
+        start = size(video)
+        rest = run.track(2)
+        types = picture_types(video.read_bytes()[start:])
+        assert types and set(types) == {1}, (name, "starved: not on keyframes", types[:40])
+        run.resume(f"{name} c after the keyframes")
+        _, pes, _ = wound(run, "f4", 1.5)
+        types = picture_types(pes)
+        assert types and set(types) == {1}, (name, "f4 again: not on keyframes", types[:40])
+        run.resume(f"{name} c")
+        before = run.position()
+        reply = run.answer("f2", "PLAYBACK_FASTFORWARD")
+        assert reply["sts"] == 0, reply
+        runs_at(run.track(2), 2, 2, "f2 after it")
+        print(f"PASS {name} no data taken in f4: on with keyframes, {positions[0]} -> {rest[-1]} ms, "
+              f"f4 again on keyframes, f2 from {before} ms on all pictures")
+    except BaseException:
+        text = stopped_log(player)
+        print(f"player exit {player.process.poll()}, messages {player.messages[-20:]}\ntrick lines:\n  "
+              + "\n  ".join(trick_lines(text)[-60:]), file=sys.stderr)
+        raise
+    finally:
+        if player.process.poll() is None:
+            player.stop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--player", required=True)
@@ -467,6 +626,7 @@ def main():
                             "-c:a", "aac", "-ac", "2", "-f", "mpegts", str(media))
             for lead in ("200", "20000"):
                 check(args, media, lead)
+                smooth(args, media, lead)
 
             gop5 = root / "gop5.ts"
             integration.run(args.ffmpeg, "-y", "-f", "lavfi", "-i", f"testsrc=size=64x64:rate=25:duration={GOP5_SECONDS}",

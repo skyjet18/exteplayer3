@@ -2855,6 +2855,14 @@ int main(int argc, char* argv[])
                         continue;
                     LogStatus();
                     StallCheck();
+#ifdef HAVE_KEYFRAME_TRICK
+                    {
+                        bool smooth = false;
+                        g_player->playback->Command(g_player, PLAYBACK_SMOOTH_CHECK, &smooth);
+                        if (smooth && waitMs > 200)
+                            waitMs = 200;
+                    }
+#endif
                     kbhit(waitMs);
                 }
                 continue;
