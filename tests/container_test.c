@@ -340,6 +340,26 @@ static void follow_stream_case(void)
     avformat_free_context(av);
 }
 
+static void description_case(void)
+{
+    AVStream stream = {0};
+    static const struct { const char *name; int description; } names[] = {
+        {"English", 0}, {"English Audio Description", 1}, {"Audiodeskription", 1},
+        {"audiodescription", 1}, {"Audiodescripci\xc3\xb3n", 1}, {"Director's commentary", 0},
+    };
+    unsigned int i;
+
+    assert(!is_description_track(&stream));
+    stream.disposition = AV_DISPOSITION_VISUAL_IMPAIRED | AV_DISPOSITION_DEFAULT;
+    assert(is_description_track(&stream));
+    stream.disposition = AV_DISPOSITION_DEFAULT;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        av_dict_set(&stream.metadata, "comment", names[i].name, 0);
+        assert(is_description_track(&stream) == names[i].description);
+    }
+    av_dict_free(&stream.metadata);
+}
+
 /* E-AC-3 syncframe header of 16 bytes (frmsiz 7), 48 kHz, 6 blocks, bsid 16:
  * independent (strmtyp 0) or dependent (strmtyp 1) of substream 0. */
 static void eac3_header(uint8_t *f, unsigned int strmtyp, unsigned int acmod, unsigned int lfeon)
@@ -1499,6 +1519,7 @@ int main(void)
     aac_offset_case(13500);
     aac_offset_case(-13500);
     follow_stream_case();
+    description_case();
     {
         AVStream video = {.id = 11}, audio = {.id = 11};
         Track_t selected_video = {.Id = 11, .AVIdx = 0, .stream = &video};
