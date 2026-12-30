@@ -21,7 +21,9 @@
 #     ARM --cc / --extra-cflags: -marm -mfpu=vfp added, the code generation
 #     of the package (Debian's GCC defaults to Thumb-2 and VFPv3-D16);
 #     MIPS: the flags of the package unchanged (-mel -mabi=32 -mhard-float
-#     -march=mips32, no hash style)
+#     -march=mips32, no hash style); -fno-predictive-commoning: with it
+#     GCC 4.9 reads 16 bits at odd addresses (a probe of the start of a WAV
+#     file), which MIPS cannot: the kernel does it slowly, qemu-user stops
 #     ARM: NEON code on, used only when the CPU has NEON (runtime check:
 #     --enable-runtime-cpudetect); the line of the package had it off. The
 #     compiler flags stay at VFP, so the package still runs without NEON
@@ -60,7 +62,8 @@ case ${ARCH:-armhf} in
     mipsel)
         FFARCH=mipsel
         ARCHOPTS=(--enable-mipsfpu --extra-libs=-latomic --disable-mips32r5 --disable-mipsdsp --disable-mipsdspr2
-                  --disable-loongson2 --disable-loongson3 --disable-mmi --disable-msa)
+                  --disable-loongson2 --disable-loongson3 --disable-mmi --disable-msa
+                  --extra-cflags=-fno-predictive-commoning)
         LATEOPTS=()
         ;;
     arm64)
