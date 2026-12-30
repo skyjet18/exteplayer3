@@ -1763,7 +1763,7 @@ stdout and ends the player with exit code 1.
 | `-l` | software decoded audio is written as LPCM instead of WAV PCM |
 | `-s` | software decoded audio is mixed down to stereo; without it a source of more than 8 channels (AC-4 7.1.4) is mixed down to 7.1, the most the PCM writers take. AC-4 is always software decoded |
 | `-r` | PCM tracks go to the PCM writer as they are (`A_PCM`), without software decoding and resampling |
-| `-j ms` | PTS dejitter threshold of AAC, AAC LATM and DTS written as bitstream, default 200, `0` off |
+| `-j ms` | PTS dejitter threshold of AAC, AAC LATM and DTS written as bitstream, default 200, `0` off. An offset that stays for a second (the join of an advert) is no jitter and is taken back |
 | `-K` | decoded PCM export, see [Optional decoded PCM export](#-optional-decoded-pcm-export) |
 | `-Z`, `-X`, `-E`, `-Y`, `--dts-ac3`, `--truehd-ac3`, `--dts-eac3`, `--truehd-eac3`, `--heaac-aaclc` | audio transcoding, see [Optional audio transcoding](#-optional-audio-transcoding) |
 | `--audio-channel left\|stereo\|right` | dual mono channel at the start (`0\|1\|2`, default stereo) |
