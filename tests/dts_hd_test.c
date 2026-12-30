@@ -70,6 +70,8 @@ int test_access(const char *path, int mode)
 FILE *test_fopen(const char *path, const char *how)
 {
     assert(!strcmp(how, "r"));
+    if (vuDriverDir && !strncmp(path, vuDriverDir, strlen(vuDriverDir)))
+        return fopen(path, how);
     /* /proc reads may block: never with the output mutex held */
     assert(!pthread_mutex_trylock(&LinuxDVBmutex));
     pthread_mutex_unlock(&LinuxDVBmutex);
@@ -219,8 +221,8 @@ static void forced_on(void)
 }
 
 /* Vu+ Uno 4K SE, Ultimo 4K and Duo 4K SE have no /proc/stb/audio/dtshd and
- * use the mode; other Vu+ models and other boxes with such a model file stay
- * on plain DTS. */
+ * use the mode; the other Vu+ 4K models only with a driver that has the fix,
+ * and other boxes with such a model file stay on plain DTS. */
 static void vuplus_model(const char *name)
 {
     has_dtshd = 0;
@@ -232,6 +234,41 @@ static void duo4kse(void) { vuplus_model("duo4kse"); hd_extension_after_the_core
 static void solo4k(void) { vuplus_model("solo4k\n"); no_restart(); }
 static void zero4k(void) { vuplus_model("zero4k\n"); no_restart(); }
 static void uno4k(void) { vuplus_model("uno4k\n"); no_restart(); }
+
+/* a driver file with the fix of oe-alliance-core at this word, cut after words
+ * of it; it is read in blocks of 16384 words */
+static void vuplus_driver(const char *name, const char *file, size_t at, size_t words)
+{
+    static const __u32 fix[] = { 0xe3a01004, 0xe3500000, 0x05dd32c1, 0x03530000, 0x03a01002 };
+    static char dir[] = "/tmp/dts_hd_XXXXXX";
+    const __u32 other = 0xe3a01004;
+    char path[64];
+    size_t i;
+    FILE *f;
+
+    vuplus_model(name);
+    assert(mkdtemp(dir));
+    vuDriverDir = dir;
+    snprintf(path, sizeof(path), "%s/%s", dir, file);
+    f = fopen(path, "w");
+    assert(f);
+    for (i = 0; i < at; i++)
+        assert(fwrite(&other, sizeof(other), 1, f) == 1);
+    assert(fwrite(fix, sizeof(fix[0]), words, f) == words);
+    for (i = 0; i < 100; i++)
+        assert(fwrite(&other, sizeof(other), 1, f) == 1);
+    fclose(f);
+    if (words == 5 && !strcmp(file, "dvb-bcm7445.ko"))
+        hd_extension_after_the_core();
+    else
+        no_restart();
+    unlink(path);
+    rmdir(dir);
+}
+static void solo4k_fixed(void) { vuplus_driver("solo4k\n", "dvb-bcm7445.ko", 1000, 5); }
+static void uno4k_fixed_between_blocks(void) { vuplus_driver("uno4k\n", "dvb-bcm7445.ko", 16381, 5); }
+static void zero4k_part_of_the_fix(void) { vuplus_driver("zero4k\n", "dvb-bcm7445.ko", 1000, 4); }
+static void duo4k_other_file(void) { vuplus_driver("duo4k\n", "dvb_base.ko", 1000, 5); }
 static void not_a_vuplus(void) { vuplus_model("uno4kse\n"); stb = STB_UNKNOWN; no_restart(); }
 static void vuplus_forced_off(void)
 {
@@ -333,6 +370,10 @@ int main(void)
     failed += run("Vu+ Solo 4K", solo4k);
     failed += run("Vu+ Zero 4K", zero4k);
     failed += run("Vu+ Uno 4K", uno4k);
+    failed += run("Vu+ Solo 4K, driver with the fix", solo4k_fixed);
+    failed += run("Vu+ Uno 4K, fix between two blocks", uno4k_fixed_between_blocks);
+    failed += run("Vu+ Zero 4K, a part of the fix", zero4k_part_of_the_fix);
+    failed += run("Vu+ Duo 4K, fix in another module", duo4k_other_file);
     failed += run("vumodel on another box", not_a_vuplus);
     failed += run("Vu+ Uno 4K SE, EP3_DTS_HD_MODE=0", vuplus_forced_off);
     failed += run("Vu+ Uno 4K SE, switch to DTS", uno4kse_switch_to_dts);

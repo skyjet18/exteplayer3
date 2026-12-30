@@ -28,9 +28,11 @@
 #include <unistd.h>
 #include <stdbool.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/utsname.h>
 #include <linux/dvb/video.h>
 #include <linux/dvb/audio.h>
 #include <memory.h>
@@ -831,6 +833,61 @@ static int LinuxDvbMapBypassMode(int bypass, bool primary)
     return bypass;
 }
 
+/* the modules of the running kernel when NULL */
+static const char *vuDriverDir = NULL;
+
+/* The code oe-alliance-core puts into dvb-bcm*.ko of the Vu+ 4K models
+ * (patch_dvb_vuplus4k_audio.py): a receiver without DTS-HD gets the plain
+ * compressed output. Every driver that has it copes with such a receiver. */
+static bool LinuxDvbVuDriverHasDtsHdFix(void)
+{
+    static const uint32_t fix[] = {
+        0xe3a01004,     /* mov   r1, #4         DTS-HD */
+        0xe3500000,     /* cmp   r0, #0         EDID check bypassed? */
+        0x05dd32c1,     /* ldrbeq r3, [sp, #705]  DTS-HD in the EDID? */
+        0x03530000,     /* cmpeq r3, #0 */
+        0x03a01002,     /* moveq r1, #2         the core only */
+    };
+    static uint32_t block[16384];
+    char dir[128], path[400];
+    struct utsname kernel;
+    struct dirent *entry;
+    bool found = false;
+    DIR *modules;
+
+    if (uname(&kernel) < 0)
+        return false;
+    snprintf(dir, sizeof(dir), "/lib/modules/%s/extra", kernel.release);
+    modules = opendir(vuDriverDir ? vuDriverDir : dir);
+    if (!modules)
+        return false;
+    while (!found && (entry = readdir(modules)) != NULL)
+    {
+        size_t len = strlen(entry->d_name), count, i, matched = 0;
+        FILE *file;
+
+        if (len < 3 || strncmp(entry->d_name, "dvb-bcm", 7) || strcmp(entry->d_name + len - 3, ".ko"))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", vuDriverDir ? vuDriverDir : dir, entry->d_name);
+        file = fopen(path, "r");
+        if (!file)
+            continue;
+        while (!found && (count = fread(block, sizeof(block[0]), sizeof(block) / sizeof(block[0]), file)) > 0)
+        {
+            for (i = 0; i < count && !found; i++)
+            {
+                if (block[i] != fix[matched])
+                    matched = 0;
+                if (block[i] == fix[matched])
+                    found = ++matched == sizeof(fix) / sizeof(fix[0]);
+            }
+        }
+        fclose(file);
+    }
+    closedir(modules);
+    return found;
+}
+
 /*
  * Some drivers pass DTS-HD MA and DTS:X through in full only in their DTS-HD
  * mode (bypass mode 0x10); in plain DTS mode (2) they send the core alone.
@@ -844,8 +901,9 @@ static int LinuxDvbMapBypassMode(int bypass, bool primary)
  * SE, Ultimo 4K and Duo 4K SE, which have no such file.  On the Uno 4K SE an
  * AV receiver with DTS-HD shows DTS-HD MA in this mode, and a TV without any
  * DTS, connected directly, plays the same sound with and without it; OpenBH
- * uses the mode on the Ultimo 4K and Duo 4K SE.  Other drivers may give such
- * a receiver no sound at all, so everything else stays on plain DTS.
+ * uses the mode on the Ultimo 4K and Duo 4K SE.  The other Vu+ 4K models: only
+ * with the driver fixed by oe-alliance-core, see above.  Other drivers may give
+ * such a receiver no sound at all, so everything else stays on plain DTS.
  * EP3_DTS_HD_MODE=1 / EP3_DTS_HD_MODE=0 in the environment forces it on / off.
  * Decided once, at the first DTS start or switch; it reads /proc files, so
  * LinuxDvbSwitch() asks before it takes the mutex.
@@ -868,7 +926,8 @@ static int LinuxDvbDtsHdModeUsable(void)
             usable = STB_VUPLUS == GetSTBType() &&
                      LinuxDvbReadProcLine("/proc/stb/info/vumodel", model, sizeof(model)) &&
                      (!strcmp(model, "uno4kse") || !strcmp(model, "ultimo4k") ||
-                      !strcmp(model, "duo4kse"));
+                      !strcmp(model, "duo4kse") ||
+                      (strstr(model, "4k") && LinuxDvbVuDriverHasDtsHdFix()));
     }
     return usable;
 }

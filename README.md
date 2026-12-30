@@ -327,8 +327,10 @@ playback is paused the decoder is not touched and a later frame decides.
 Unset, this is active only where `/proc/stb/audio/dtshd` exists and the
 receiver is not a Dreambox, and on a VU+ whose `/proc/stb/info/vumodel` is
 `uno4kse`, `ultimo4k` or `duo4kse` (no such file there): the drivers whose
-DTS-HD mode is known to cope with a receiver that has no DTS-HD; elsewhere
-such a receiver could get no sound at all. Only the exact values `0` and `1`
+DTS-HD mode is known to cope with a receiver that has no DTS-HD. On the other
+Vu+ 4K models the driver file (`dvb-bcm*.ko` of the running kernel) is searched
+for the fix of oe-alliance-core that makes it cope with one; with it the mode
+is used too. Elsewhere such a receiver could get no sound at all. Only the exact values `0` and `1`
 are honored; anything else selects that default. Software-decoded DTS uses
 the PCM writer and is not affected.
 `-L LINUXDVB_DEBUG_LEVEL:10 -L LINUXDVB_SILENT:0` logs
@@ -2111,7 +2113,9 @@ also in OpenViX/exteplayer3)
   in this tree.
 - DTS-HD mode on the Ultimo 4K and Duo 4K SE, the model list (#73):
   [b6213a8](https://github.com/BlackHole/exteplayer3/commit/b6213a8)
-  (OpenViX 10e6e62).
+  (OpenViX 10e6e62); on the other Vu+ 4K models
+  [6612166](https://github.com/BlackHole/exteplayer3/commit/6612166), here only
+  when the driver has the fix for it.
 - The E-AC-3 encoder in the FFmpeg of the ipk packages (#60), as in
   oe-alliance-core [d87d3cc](https://github.com/oe-alliance/oe-alliance-core/commit/d87d3cc)
   and [e44beaa](https://github.com/oe-alliance/oe-alliance-core/commit/e44beaa).
