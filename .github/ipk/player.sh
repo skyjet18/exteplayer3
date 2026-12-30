@@ -248,6 +248,42 @@ run encode_libx264 '' $FFM -v error -f rawvideo -pix_fmt yuv420p -s 64x64 -r 25 
     -c:v libx264 -preset veryfast -f mpegts -y /tmp/x264.ts
 run encode_libx264_check '^h264$' $FFP -v error -select_streams v -show_entries stream=codec_name -of csv=p=0 /tmp/x264.ts
 rm -f /tmp/x264.ts
+# the code for the CPU (NEON) and the C code decode the same pictures
+pictures() {
+    # $1 file, rest: ffmpeg with options
+    local file=$1
+    shift
+    "$@" -v error -i "$file" -map 0:v -c:v rawvideo -f rawvideo - < /dev/null | md5sum | cut -d' ' -f1
+}
+same_pictures() {
+    # $1 name, $2 file, rest: ffmpeg without the code for the CPU
+    local name=$1 file=$2 a b
+    shift 2
+    a=$(pictures "$file" $FFM)
+    b=$(pictures "$file" "$@")
+    # the MD5 of no data: nothing decoded
+    if [ "$a" = "$b" ] && [ "$a" != d41d8cd98f00b204e9800998ecf8427e ]; then
+        res "$name" "ok, $a"
+    else
+        fail "$name" "$a / $b"
+    fi
+}
+for s in sample hi10; do
+    same_pictures c_code_$s /samples/$s.mp4 $FFM -cpuflags 0
+done
+if [ "${ARCH:-armhf}" = armhf ]; then
+    # a CPU without NEON
+    NO_NEON="env QEMU_CPU=cortex-a9,neon=off,vfp-d32=off"
+    run no_neon_hwcap 'HWCAP: .*vfp' $NO_NEON LD_SHOW_AUXV=1 /bin/true
+    if $NO_NEON LD_SHOW_AUXV=1 /bin/true | grep -qw neon; then
+        fail no_neon_hwcap "the CPU has NEON"
+    fi
+    for s in sample hi10; do
+        same_pictures no_neon_$s /samples/$s.mp4 $NO_NEON $FFM
+    done
+    run no_neon_transcode '' $NO_NEON $FFM -v error -i /samples/sample.ts -map 0:a -c:a ac3 -f mpegts -y /dev/null
+    run no_neon_player '"PLAYBACK_OPEN".*"sts":0' $NO_NEON timeout 30 $EXE /samples/sample.ts
+fi
 U=https://127.0.0.1:${HTTPS_PORT:-8443}
 run https_noverify '^h264' $FFP -v error -tls_verify 0 -show_entries stream=codec_name -of csv=p=0 $U/hls/master.m3u8
 # default verification with the CA file of OPENSSLDIR (/etc/ssl/cert.pem),
