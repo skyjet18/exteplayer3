@@ -177,6 +177,21 @@ else
   fi
 fi
 
+# ---- tests/hls_adverts.py -------------------------------------------------
+what="adverts in HLS and MPEG-TS: A/V offset over the joins, other PIDs, audio description not the start track"
+if ! have tests/hls_adverts.py; then
+  skip hls_adverts "tests/hls_adverts.py is not in this tree" "$what"
+else
+  selected hls_adverts && player timing
+  if [[ $timing = yes ]]; then
+    step hls_adverts 900 "$what" \
+      python3 tests/hls_adverts.py --player "$OUT/exteplayer3-timing" --ffmpeg "$FF" \
+      --video-output "$VPES" --audio-output "$APES"
+  else
+    skip hls_adverts "the timing player did not build" "$what"
+  fi
+fi
+
 # ---- tests/trick_play.py --------------------------------------------------
 what="trick play of the player: f8/b8 on keyframes only without audio, continue, trick end, refused in live TS mode"
 if ! have tests/trick_play.py; then
