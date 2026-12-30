@@ -14,7 +14,10 @@ void PlaybackWaitChange(uint32_t serial, int32_t timeoutMs);
 typedef enum {PLAYBACK_OPEN, PLAYBACK_CLOSE, PLAYBACK_PLAY, PLAYBACK_STOP, PLAYBACK_PAUSE, PLAYBACK_CONTINUE, PLAYBACK_FLUSH, PLAYBACK_TERM, PLAYBACK_FASTFORWARD, PLAYBACK_SEEK, PLAYBACK_SEEK_ABS, PLAYBACK_PTS, PLAYBACK_LENGTH, PLAYBACK_SWITCH_AUDIO, PLAYBACK_SWITCH_SUBTITLE, PLAYBACK_INFO, PLAYBACK_SLOWMOTION, PLAYBACK_FASTBACKWARD, PLAYBACK_GET_FRAME_COUNT,
     /* absolute seek, the target in ms (int64_t): on the keyframe before it, or with
      * _AFTER on the first keyframe at or after it */
-    PLAYBACK_SEEK_ABS_MS, PLAYBACK_SEEK_ABS_MS_AFTER} PlaybackCmd_t;
+    PLAYBACK_SEEK_ABS_MS, PLAYBACK_SEEK_ABS_MS_AFTER,
+    /* asked again and again while the player winds: true (bool) while a smooth fast
+     * forward runs. Goes on with keyframes when the decoder gets too little data */
+    PLAYBACK_SMOOTH_CHECK} PlaybackCmd_t;
 
 typedef struct PlaybackHandler_s 
 {

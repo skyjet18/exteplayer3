@@ -6013,6 +6013,11 @@ static void FFMPEGThread(Context_t *context)
                         seekVideoKeyPts = INVALID_PTS_VALUE;
                 }
 #endif
+#ifdef HAVE_KEYFRAME_TRICK
+                /* smooth fast forward (playback.c): the picture alone */
+                if (context->playback->isForwarding)
+                    skipPacket = 1;
+#endif
 
                 if (context->playback->isTSLiveMode)
                 {

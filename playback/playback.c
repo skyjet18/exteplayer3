@@ -420,11 +420,95 @@ static void PlaybackTrickSync(Context_t *context)
 #endif
 }
 
+/* Smooth fast forward: the video decoder gets every frame and plays them at
+ * the speed, no audio is written. Forwards up to this speed; above it,
+ * backwards and where the output refuses it the player winds on keyframes.
+ * EP3_SMOOTH_FF=<speed> sets another limit, 0 is off.
+ * The driver of a Vu+ Uno 4K SE takes less data the higher the speed is: at 8x
+ * the picture stands once the buffered seconds are gone, at 4x with some
+ * files. PlaybackSmoothCheck() goes on with keyframes before that. */
+#define SMOOTH_FF_MAX 4
+/* Pixels the decoder has to do in a second: 1080p50 at 4x, 4K with 25 frames at
+ * 2x. 4K with 50 frames has too little data at 2x already. */
+#define SMOOTH_FF_PIXELS 500000000LL
+static bool smoothForward = false;
+static bool smoothRefused = false;  /* by the output */
+/* where it started: the decoder has no position before its first picture */
+static int64_t smoothFromPts = 0;
+static int32_t smoothTooFast = 0;   /* a speed the decoder got too little data at */
+static int64_t smoothLeadMax = 0;   /* the most video ahead of the position */
+static int64_t smoothLastPts = 0;   /* the last position, and since when */
+static int64_t smoothLastMs = 0;
+static int32_t PlaybackPts(Context_t *context, int64_t *pts);
+
+static int32_t PlaybackSmoothMax(void)
+{
+    static int32_t max = -1;
+    if (max < 0)
+    {
+        const char *env = getenv("EP3_SMOOTH_FF");
+        max = env && *env ? atoi(env) : SMOOTH_FF_MAX;
+        if (max < 0)
+            max = 0;
+    }
+    return max;
+}
+
+/* the decoder back to its normal pace */
+static void PlaybackSmoothEnd(Context_t *context)
+{
+    smoothForward = false;
+    context->playback->isForwarding = 0;
+    context->playback->Speed        = 1;
+    context->output->Command(context, OUTPUT_FASTFORWARD, NULL);
+}
+
+static bool PlaybackSmoothUsable(Context_t *context, int32_t speed)
+{
+    int64_t length = 0;
+    Track_t *track = NULL;
+
+    if (smoothRefused || speed <= 1 || speed > PlaybackSmoothMax() || !context->playback->isVideo ||
+        (smoothTooFast && speed >= smoothTooFast))
+        return false;
+    context->manager->video->Command(context, MANAGER_GET_TRACK, &track);
+    if (track && track->width > 0 && track->height > 0 &&
+        (int64_t)track->width * track->height * track->frame_rate / 1000 * speed > SMOOTH_FF_PIXELS)
+        return false;
+    /* a live input has nothing ahead */
+    return !context->playback->isTSLiveMode &&
+           context->container->selectedContainer->Command(context, CONTAINER_LENGTH, &length) == 0 && length > 0;
+}
+
+static bool PlaybackSmoothStart(Context_t *context, int32_t speed)
+{
+    /* set first: the output and the play thread read them */
+    smoothForward = true;
+    smoothLeadMax = 0;
+    smoothLastPts = INVALID_PTS_VALUE;
+    context->playback->Speed        = speed;
+    context->playback->isForwarding = 1;
+    if (context->output->Command(context, OUTPUT_FASTFORWARD, NULL) != 0)
+    {
+        smoothRefused = true;
+        PlaybackSmoothEnd(context);
+        return false;
+    }
+    return true;
+}
+
 static void PlaybackTrickEnd(Context_t *context)
 {
     int64_t pts = 0;
 
-    if (context->container->selectedContainer->Command(context, CONTAINER_TRICK, &pts) == 0 && pts != INVALID_PTS_VALUE)
+    if (smoothForward)
+    {
+        /* audio and video start together again at the picture on screen */
+        if (PlaybackPts(context, &pts) == 0 && pts > 0)
+            trickResumePts = pts;
+        PlaybackSmoothEnd(context);
+    }
+    else if (context->container->selectedContainer->Command(context, CONTAINER_TRICK, &pts) == 0 && pts != INVALID_PTS_VALUE)
     {
         trickResumePts = pts;
     }
@@ -453,7 +537,7 @@ static void PlaybackTrickEndForSeek(Context_t *context)
     PlaybackChanged();
 }
 
-/* Wind forwards (speed > 1) or backwards (speed < 0) on keyframes. */
+/* Wind forwards (speed > 1) or backwards (speed < 0). */
 static int32_t PlaybackTrick(Context_t *context, int32_t speed)
 {
     int32_t ret = cERR_PLAYBACK_NO_ERROR;
@@ -470,7 +554,27 @@ static int32_t PlaybackTrick(Context_t *context, int32_t speed)
         playback_err("trick play not possible\n");
         return cERR_PLAYBACK_ERROR;
     }
-    if (context->container->selectedContainer->Command(context, CONTAINER_TRICK, &arg) != 0)
+    bool wasWinding = context->playback->isForwarding || context->playback->BackWard;
+    bool smooth = false;
+    if (PlaybackSmoothUsable(context, speed))
+    {
+        int64_t from = 0;
+        PlaybackPts(context, &from);
+        smoothFromPts = from;
+        /* a winding on keyframes ends first, with its seek */
+        if (wasWinding && !smoothForward)
+        {
+            PlaybackContinue(context);
+            wasWinding = false;
+        }
+        smooth = PlaybackSmoothStart(context, speed);
+    }
+    else if (smoothForward)
+    {
+        PlaybackSmoothEnd(context);
+        wasWinding = false;
+    }
+    if (!smooth && context->container->selectedContainer->Command(context, CONTAINER_TRICK, &arg) != 0)
     {
         return cERR_PLAYBACK_ERROR;
     }
@@ -482,7 +586,6 @@ static int32_t PlaybackTrick(Context_t *context, int32_t speed)
         context->playback->isPaused = 0;
     }
     trickResumePts = INVALID_PTS_VALUE;
-    int wasWinding = context->playback->isForwarding || context->playback->BackWard;
     context->playback->isForwarding = speed > 0;
     context->playback->BackWard     = speed < 0;
     context->playback->Speed        = speed;
@@ -492,6 +595,46 @@ static int32_t PlaybackTrick(Context_t *context, int32_t speed)
 
     playback_printf(10, "exiting with value %d\n", ret);
     return ret;
+}
+
+/* True while a smooth fast forward runs. When the video ahead of the position runs
+ * out, or the picture stands, the winding goes on with keyframes at the same
+ * speed, and this speed is not tried again. Not at the end of the input. */
+static bool PlaybackSmoothCheck(Context_t *context)
+{
+    int64_t pts = 0, last = INVALID_PTS_VALUE, length = 0, ms, lead;
+    int32_t speed = context->playback->Speed;
+    struct timespec now;
+
+    if (!smoothForward || !context->playback->isPlaying || context->playback->isPaused)
+        return false;
+    if (PlaybackPts(context, &pts) != 0 ||
+        context->container->selectedContainer->Command(context, CONTAINER_LAST_PTS, &last) != 0 ||
+        last == INVALID_PTS_VALUE ||
+        context->container->selectedContainer->Command(context, CONTAINER_LENGTH, &length) != 0 ||
+        last >= (length - 2) * 90000)
+        return true;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    if (pts != smoothLastPts)
+    {
+        smoothLastPts = pts;
+        smoothLastMs = ms;
+    }
+    lead = last - pts;
+    if (lead > smoothLeadMax)
+        smoothLeadMax = lead;
+    /* 0.4 s at the speed: two checks */
+    if ((smoothLeadMax > 2 * 90000 && lead < smoothLeadMax / 3 && lead < speed * 36000LL) ||
+        ms - smoothLastMs >= 800)
+    {
+        playback_printf(10, "smooth fast forward at %d: %"PRId64" ms of video left, on with keyframes\n",
+                        speed, lead / 90);
+        smoothTooFast = speed;
+        PlaybackTrick(context, speed);
+    }
+    return smoothForward;
 }
 #endif
 
@@ -753,6 +896,8 @@ static int32_t PlaybackPts(Context_t  *context, int64_t *pts)
         if (ret == 0 && (context->playback->isForwarding || context->playback->BackWard))
         {
             context->container->selectedContainer->Command(context, CONTAINER_TRICK_PTS, pts);
+            if (smoothForward && *pts < smoothFromPts)
+                *pts = smoothFromPts;
         }
         else if (ret == 0 && trickResumePts != INVALID_PTS_VALUE)
         {
@@ -853,6 +998,12 @@ static int32_t PlaybackSwitchAudio(Context_t  *context, int32_t *track)
                 container_ffmpeg_audio_preference(*track);
             return cERR_PLAYBACK_NO_ERROR;
         }
+
+#ifdef HAVE_KEYFRAME_TRICK
+        /* the switch stops the audio decoder: not in a smooth fast forward */
+        if (smoothForward)
+            PlaybackContinue(context);
+#endif
 
         wasSeeking = context->playback->isSeeking;
         wasSwitching = context->playback->isAudioSwitching;
@@ -1051,6 +1202,13 @@ static int32_t Command(void* _context, PlaybackCmd_t command, void *argument)
             ret = PlaybackSeekCmd(context, (int64_t*)argument, CONTAINER_SEEK_ABS_MS_AFTER);
             break;
         }
+#ifdef HAVE_KEYFRAME_TRICK
+        case PLAYBACK_SMOOTH_CHECK:
+        {
+            *((bool*)argument) = PlaybackSmoothCheck(context);
+            break;
+        }
+#endif
         case PLAYBACK_PTS: 
         {
             ret = PlaybackPts(context, (int64_t*)argument);

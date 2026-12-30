@@ -157,6 +157,9 @@ bool isBufferedOutput = false;
 static volatile int videoPtsWritten;
 /* The same for the audio decoder, for LinuxDvbDiag(). */
 static volatile int audioDataWritten;
+/* the audio clock stands since the start of a smooth fast forward: no position
+ * until audio is written again, see LinuxDvbPts() */
+static volatile int audioClockStale;
 
 /* The position of a decoder that has run out of data. Vu+ decoders keep
  * counting VIDEO_GET_PTS / AUDIO_GET_PTS with their clock after the last
@@ -1414,6 +1417,24 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
     return context->playback->isDash ? ret : 0;
 }
 
+/* The video device while the smooth fast forward runs, else -1. The Vu+ drivers
+ * stop the audio decoder with it and start it again at VIDEO_FAST_FORWARD 0,
+ * but only while both decoders run. Ended after the stop, the driver keeps that
+ * start for the next player: its VIDEO_FREEZE is then a kernel oops (Uno 4K SE).
+ * So it ends before every stop, and in the crash handler. */
+static volatile int fastForwardFd = -1;
+
+static void LinuxDvbFastForwardOff(void)
+{
+    int fd = fastForwardFd;
+
+    if (fd != -1)
+    {
+        fastForwardFd = -1;
+        ioctl(fd, VIDEO_FAST_FORWARD, 0);
+    }
+}
+
 /* The stop of the video decoder, for LinuxDvbStop() and the stop before the
  * exit (LinuxDvbFallbackStop()). The caller owns LinuxDVBmutex, videofd is
  * open. A decoder that is stopped already is left alone, see videoRunning. */
@@ -1421,6 +1442,7 @@ static int LinuxDvbStopVideoLocked(void)
 {
     int ret = cERR_LINUXDVB_NO_ERROR;
 
+    LinuxDvbFastForwardOff();
     if (videoRunning)
     {
         videoRunning = false;
@@ -1448,6 +1470,8 @@ static int LinuxDvbStopVideoLocked(void)
 static int LinuxDvbStopAudioLocked(void)
 {
     int ret = cERR_LINUXDVB_NO_ERROR;
+
+    LinuxDvbFastForwardOff();
 
     /* not left or right for what plays next, DVB services included;
      * the selection itself stays for a start that follows */
@@ -1698,6 +1722,50 @@ int LinuxDvbSlowMotion(Context_t  *context, char * type) {
     return ret;
 }
 
+/* The decoder gets every frame and plays it at playback->Speed while
+ * isForwarding is set, else at its normal pace again. Refused where the mode is
+ * not known to work, without an audio decoder that runs (see fastForwardFd), and
+ * with an output buffer: the audio queued in it would hold the video back. */
+static int LinuxDvbFastForward(Context_t *context, const char *type)
+{
+    int32_t ret = cERR_LINUXDVB_NO_ERROR;
+    int speed = context->playback->isForwarding && context->playback->Speed > 1 ? context->playback->Speed : 0;
+    stb_type_t stb = GetSTBType();
+
+    if (speed && (isBufferedOutput || !audioRunning || STB_DREAMBOX == stb || STB_HISILICON == stb || STB_GTXCOMBO == stb))
+        return cERR_LINUXDVB_ERROR;
+
+    getLinuxDVBMutex();
+    if (!strcmp("video", type) && videofd != -1)
+    {
+        if (speed)
+        {
+            fastForwardFd = videofd;
+            audioClockStale = 1;
+            log_ring_crash_cb = LinuxDvbFastForwardOff;
+        }
+        else
+            fastForwardFd = -1;
+        if (ioctl(videofd, VIDEO_FAST_FORWARD, speed) == -1)
+        {
+            linuxdvb_err("VIDEO_FAST_FORWARD: ERROR %d, %s\n", errno, strerror(errno));
+            ret = cERR_LINUXDVB_ERROR;
+        }
+        else if (ioctl(videofd, VIDEO_CONTINUE, 0) == -1)
+        {
+            linuxdvb_err("VIDEO_CONTINUE: ERROR %d, %s\n", errno, strerror(errno));
+        }
+    }
+    /* what is queued would play on at its own pace */
+    else if (!strcmp("audio", type) && audiofd != -1 && speed)
+    {
+        if (ioctl(audiofd, AUDIO_CLEAR_BUFFER, 0) == -1)
+            linuxdvb_err("AUDIO_CLEAR_BUFFER: ERROR %d, %s\n", errno, strerror(errno));
+    }
+    releaseLinuxDVBMutex();
+    return ret;
+}
+
 int LinuxDvbAVSync(Context_t  *context, char *type __attribute__((unused))) {
     int32_t ret = cERR_LINUXDVB_NO_ERROR;
     /* konfetti: this one is dedicated to audiofd so we
@@ -1867,6 +1935,7 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
 int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long int* pts) {
     int32_t ret = cERR_LINUXDVB_ERROR;
     int zeroVideoPts = 0;
+    static volatile unsigned long long int lastVideoPts = 0;
     int useVideo = !(context && context->playback && context->playback->isDash &&
                      !context->playback->isVideo);
     /* not sCURRENT_PTS: the command, play and live sync threads ask at once */
@@ -1888,14 +1957,28 @@ int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long 
         zeroVideoPts = current == 0 && videoPtsWritten;
         /* a real video position is kept within the written video */
         if (!zeroVideoPts)
+        {
             current = PosBoundApply(&videoPosBound, current);
+            /* winding on keyframes: a scaled PTS, no position */
+            if (context && context->playback &&
+                (context->playback->BackWard || (context->playback->isForwarding && fastForwardFd == -1)))
+                lastVideoPts = 0;
+            else
+                lastVideoPts = current;
+        }
     }
     else if (useVideo && videofd > -1)
     {
         linuxdvb_err("VIDEO_GET_PTS: ERROR %d, %s\n", errno, strerror(errno));
     }
 
-    if (zeroVideoPts)
+    if (zeroVideoPts && audioClockStale && (lastVideoPts || fastForwardFd != -1))
+    {
+        /* a new speed, or the seek after it: the picture before; 0 when that
+         * is not known, playback.c has the start then */
+        current = lastVideoPts;
+    }
+    else if (zeroVideoPts)
     {
         unsigned long long int audioPts = 0;
         if (audiofd > -1 && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&audioPts) && audioPts != 0)
@@ -3246,6 +3329,8 @@ static int Write(void  *_context, void *_out)
                 if (res > 0)
                 {
                     audioDataWritten = 1;
+                    if (!context->playback->isForwarding)
+                        audioClockStale = 0;
                 }
             }
 
@@ -3411,6 +3496,9 @@ static int Command(void  *_context, OutputCmd_t command, void * argument) {
         break;
     case OUTPUT_SLOWMOTION: {
         return LinuxDvbSlowMotion(context, (char*)argument);
+    }
+    case OUTPUT_FASTFORWARD: {
+        return LinuxDvbFastForward(context, (char*)argument);
     }
     case OUTPUT_AUDIOMUTE: {
         return LinuxDvbAudioMute(context, (char*)argument);

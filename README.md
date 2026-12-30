@@ -1090,11 +1090,25 @@ names the forms), `-5`/`-6`/`-7` and `-f` hand them to FFmpeg unchanged. KIDs in
 
 ## Trick play (fast forward and rewind)
 
-Every build but the sh4 one winds by itself; the hardware winding of the
-receivers (Vu+ and the other linuxdvb boxes) is not used. `f<speed>` winds
+Every build but the sh4 one winds by itself. `f<speed>` winds
 forwards, `b<speed>` backwards, `c` plays on; `EPLAYER3_EXTENDED` reports
 `"trick":1`, and ServiceApp then offers winding for inputs with a length.
 
+- Forwards up to 4x (4K with 25 frames: 2x, not 4K with 50 frames) every
+  picture is shown (smooth fast forward): the video
+  decoder gets all frames and plays them at the speed
+  (`VIDEO_FAST_FORWARD`), audio is not written. `c`, a pause or a seek ends it
+  at the picture on screen; at the end of the input the playback ends.
+  `EP3_SMOOTH_FF=<speed>` sets another limit, `0` turns it off. The Vu+
+  driver may take less data than the speed needs (8x always, 4x with some
+  files): when the video ahead of the picture runs out, the winding goes on
+  with keyframes, and this speed is on keyframes until the player ends. Not on
+  Dreambox and HiSilicon receivers, with an output buffer (`-b`), without an
+  audio track, or when the driver refuses it. An audio switch ends it too. The
+  driver must see its end before the decoders stop (a Vu+ kernel oops at the
+  next start otherwise): done at every stop and in the crash handler; a player
+  killed with SIGKILL while it runs cannot do that. There, above the limit and backwards the player winds on
+  keyframes, which the rest of this list describes.
 - The decoders are cleared, then the player seeks from keyframe to keyframe:
   each step goes `speed` x 0.3 s further (doubled while it lands on the same
   keyframe again; forwards, keyframes before half the step are read over
@@ -1985,6 +1999,8 @@ The number is `EXTEPLAYER3_VERSION` in `include/version.h`; a new version is tha
 | `EP3_LPCM_FRAMES` | `2`..`12`: LPCM frames per PES packet with `-l` (default one), see [HiSilicon receivers](#-hisilicon-receivers) |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `EP3_CA_FILES`, `EP3_CA_DEFAULT_FILE` | CA certificates, see [HTTPS](#-https-ca-certificates) |
 | `EP3_FAKE_AUDIO_CLOCK=<ms>` | host build (`tests/build.sh`) only: without video, the fake output reports the position of an audio decoder that plays in real time and stands for `<ms>` after a clear |
+| `EP3_SMOOTH_FF=<speed>` | highest speed of the smooth fast forward (default `4`, `0` = off), see [Trick play](#trick-play-fast-forward-and-rewind) |
+| `EP3_FAKE_FAST_FORWARD=1` | host build only, with `EP3_FAKE_VIDEO_LEAD`: the fake video decoder has a fast forward of its own |
 | `EP3_FAKE_VIDEO_LEAD=<ms>` | host build only: the fake video decoder holds up to `<ms>` of video ahead of what it shows, as receiver decoders do |
 
 ---
