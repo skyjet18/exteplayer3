@@ -3143,6 +3143,9 @@ typedef struct
 {
     int64_t  anchorPts;  // 90 kHz, INVALID_PTS_VALUE - not synchronized
     int64_t  samples;    // samples injected since anchorPts
+    int64_t  offBy;      // smallest distance of the stream PTS in the running second, signed
+    int64_t  offSamples; // samples of that second so far
+    int64_t  slew;       // distance still to be taken back
     int32_t  sampleRate;
     int32_t  trackId;
     uint32_t avIdx;
@@ -3152,6 +3155,9 @@ static void aac_pts_dejitter_reset(AacPtsDejitter_t *s)
 {
     s->anchorPts  = INVALID_PTS_VALUE;
     s->samples    = 0;
+    s->offBy      = 0;
+    s->offSamples = 0;
+    s->slew       = 0;
     s->sampleRate = 0;
     s->trackId    = -1;
     s->avIdx      = 0;
@@ -3238,6 +3244,49 @@ static int32_t aac_get_frame_samples(const AVPacket *packet, AVStream *stream, i
     return 0;
 }
 
+/* Jitter lies around the counted PTS, an offset stays on one side: the audio
+ * of an advert that is some frames longer or shorter than its video leaves
+ * one at every join, and they added up to the threshold, with the sound late
+ * or early by that much. An offset that has lasted a second is taken back:
+ * up to AAC_PTS_SLEW_90K in steps of 1/40 of a frame, less than the jitter,
+ * a larger one at once. Up to AAC_PTS_OFFSET_90K nothing is done.
+ * Returns the correction of this frame. */
+#define AAC_PTS_OFFSET_90K (90 * 5)
+#define AAC_PTS_SLEW_90K   (90 * 100)
+
+static int64_t aac_pts_offset(AacPtsDejitter_t *s, int64_t diff, int32_t frameSamples)
+{
+    if (s->slew)
+    {
+        int64_t step = FFMAX(av_rescale(frameSamples, 90000, s->sampleRate) / 40, 1);
+        step = av_clip64(s->slew, -step, step);
+        s->slew -= step;
+        return step;
+    }
+    if (FFABS(diff) <= AAC_PTS_OFFSET_90K || (s->offSamples && (diff < 0) != (s->offBy < 0)))
+    {
+        s->offSamples = 0;
+        return 0;
+    }
+    if (!s->offSamples || FFABS(diff) < FFABS(s->offBy))
+    {
+        s->offBy = diff;
+    }
+    s->offSamples += frameSamples;
+    if (s->offSamples < s->sampleRate)
+    {
+        return 0;
+    }
+    s->offSamples = 0;
+    ffmpeg_printf(10, "AAC PTS off by %"PRId64" ms for a second, taken back\n", s->offBy / 90);
+    if (FFABS(s->offBy) > AAC_PTS_SLEW_90K)
+    {
+        return s->offBy;
+    }
+    s->slew = s->offBy;
+    return 0;
+}
+
 static int64_t aac_pts_dejitter(AacPtsDejitter_t *s, const AVPacket *packet, AVStream *stream, int32_t trackId, uint32_t avIdx, int64_t pts)
 {
     int32_t sampleRate = 0;
@@ -3259,6 +3308,9 @@ static int64_t aac_pts_dejitter(AacPtsDejitter_t *s, const AVPacket *packet, AVS
 
         if (FFABS(diff) <= (int64_t)aac_pts_dejitter_ms * 90)
         {
+            int64_t correction = aac_pts_offset(s, diff, frameSamples);
+            s->anchorPts = (s->anchorPts + correction) & 0x1FFFFFFFFLL;
+            expected = (expected + correction) & 0x1FFFFFFFFLL;
             ffmpeg_printf(200, "AAC PTS %"PRId64" -> %"PRId64" (diff %"PRId64")\n", pts, expected, diff);
             s->samples += frameSamples;
             return expected;
@@ -3269,6 +3321,8 @@ static int64_t aac_pts_dejitter(AacPtsDejitter_t *s, const AVPacket *packet, AVS
 
     s->anchorPts  = pts;
     s->samples    = frameSamples;
+    s->offSamples = 0;
+    s->slew       = 0;
     s->sampleRate = sampleRate;
     s->trackId    = trackId;
     s->avIdx      = avIdx;

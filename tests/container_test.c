@@ -166,6 +166,44 @@ static void dts_dejitter_case(int little_endian, int stream_rate, uint8_t sfreq,
     avcodec_parameters_free(&stream.codecpar);
 }
 
+/* AAC whose timestamps go on by offset from the hundredth frame on, with 5 ms
+ * of jitter: taken back within seconds, up to 100 ms in steps below 1 ms, a
+ * larger offset at once after a second. */
+static void aac_offset_case(int64_t offset)
+{
+    AacPtsDejitter_t dejitter;
+    AVStream stream = {0};
+    uint8_t frame[8] = {0xFF, 0xF1, 0x4C, 0x80, 0, 0, 0xFC}; /* ADTS, 48 kHz, 1024 samples */
+    AVPacket packet = {.data = frame, .size = sizeof(frame)};
+    int64_t last = 0, steps = 0;
+    int i;
+
+    stream.codecpar = avcodec_parameters_alloc();
+    assert(stream.codecpar);
+    stream.codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+    stream.codecpar->codec_id = AV_CODEC_ID_AAC;
+    aac_pts_dejitter_ms = 200;
+    aac_pts_dejitter_reset(&dejitter);
+    for (i = 0; i < 600; i++) {
+        int64_t position = 900000 + (int64_t)i * 1920 + (i < 100 ? 0 : offset);
+        int64_t pts = aac_pts_dejitter(&dejitter, &packet, &stream, 1, 0, position + (i % 2) * 450);
+        if (i < 100)
+            assert(pts == position);
+        if (i && pts - last != 1920) {
+            steps++;
+            assert(FFABS(pts - last - 1920) <= (FFABS(offset) > 9000 ? FFABS(offset) : 90));
+        }
+        if (i >= 100 + 47 + 200)
+            assert(FFABS(pts - position) <= 450);
+        last = pts;
+    }
+    if (FFABS(offset) < 450)
+        assert(!steps);
+    else
+        assert(FFABS(offset) > 9000 ? steps == 1 : steps > 1);
+    avcodec_parameters_free(&stream.codecpar);
+}
+
 /* E-AC-3 syncframe header of 16 bytes (frmsiz 7), 48 kHz, 6 blocks, bsid 16:
  * independent (strmtyp 0) or dependent (strmtyp 1) of substream 0. */
 static void eac3_header(uint8_t *f, unsigned int strmtyp, unsigned int acmod, unsigned int lfeon)
@@ -1317,6 +1355,13 @@ int main(void)
     dts_dejitter_case(0, 192000, 13, 1);
     /* no valid core rate: the stream PTS go out as they are */
     dts_dejitter_case(0, 96000, 0, 0);
+    aac_offset_case(0);
+    aac_offset_case(360);
+    aac_offset_case(2700);
+    aac_offset_case(-2700);
+    aac_offset_case(8900);
+    aac_offset_case(13500);
+    aac_offset_case(-13500);
     {
         AVStream video = {.id = 11}, audio = {.id = 11};
         Track_t selected_video = {.Id = 11, .AVIdx = 0, .stream = &video};
