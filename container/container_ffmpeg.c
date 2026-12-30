@@ -1164,6 +1164,16 @@ static int is_hls_input(const AVFormatContext *av)
          av_match_name("applehttp", av->iformat->name));
 }
 
+/* An audio description, by its flag or, HLS, by the NAME of the rendition. */
+static int is_description_track(const AVStream *stream)
+{
+    AVDictionaryEntry *name = av_dict_get(stream->metadata, "comment", NULL, 0);
+
+    return (stream->disposition & AV_DISPOSITION_VISUAL_IMPAIRED) ||
+           (name && (av_stristr(name->value, "descripti") || av_stristr(name->value, "descripci") ||
+                     av_stristr(name->value, "deskripti")));
+}
+
 /* Title of a track for display, NULL if it has none. The HLS demuxer exports
  * the NAME of a rendition (#EXT-X-MEDIA) as "comment". */
 static char *stream_title(const AVFormatContext *av, const AVStream *stream)
@@ -8936,14 +8946,19 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                 if (Tracks[i].pending || Tracks[i].Id < 0)
                     continue;
 
-                if (selTrackIdx == -1)
+                /* an audio description is not the one to start with */
+                if (selTrackIdx == -1 ||
+                    (!currAudioTrack && is_hls_input(avContextTab[Tracks[i].AVIdx]) &&
+                     is_description_track(Tracks[selTrackIdx].stream) &&
+                     !is_description_track(Tracks[i].stream)))
                     selTrackIdx = i;
 
                 /* The HLS demuxer adds the streams of renditions with a URI
                  * before those of the variant, so a DEFAULT=YES rendition
                  * muxed into the variant is never the first track. */
                 if (!currAudioTrack && is_hls_input(avContextTab[Tracks[i].AVIdx]) &&
-                    (((AVStream *)Tracks[i].stream)->disposition & AV_DISPOSITION_DEFAULT))
+                    (((AVStream *)Tracks[i].stream)->disposition & AV_DISPOSITION_DEFAULT) &&
+                    !is_description_track(Tracks[i].stream))
                 {
                     selTrackIdx = i;
                     break;
