@@ -49,6 +49,7 @@
 #include "debug.h"
 #include "output.h"
 #include "writer.h"
+#include "bcm_ao.h"
 #include "misc.h"
 #include "pes.h"
 
@@ -810,6 +811,32 @@ int LinuxDvbEac3RestartState(void)
     return __sync_bool_compare_and_swap(&eac3Restart, 2, 0) ? 2 : 0;
 }
 
+/* for bcm_ao.c, which paces its audio by the picture; no mutex, the caller is
+ * a thread that is joined while it is held */
+int LinuxDvbVideoPts(unsigned long long *pts)
+{
+    int fd = videofd;
+    return (fd != -1 && ioctl(fd, VIDEO_GET_PTS, (void*)pts) == 0) ? 0 : -1;
+}
+
+/* AUDIO_GET_PTS. A file without video that plays TrueHD through bcm_ao.c: the
+ * position of that output, the DVB decoder gets no data */
+static int LinuxDvbAudioClock(unsigned long long *pts)
+{
+    if (videofd == -1 && BcmAoRunning())
+    {
+        *pts = (unsigned long long)BcmAoPts();
+        return 0;
+    }
+    return ioctl(audiofd, AUDIO_GET_PTS, (void*)pts);
+}
+
+/* TrueHD that bcm_ao.c sends to HDMI: the DVB audio decoder gets no data */
+static bool LinuxDvbIsBcmAo(const Writer_t *writer)
+{
+    return writer == &WriterAudioBcmAoTrueHD;
+}
+
 static int LinuxDvbMapBypassMode(int bypass, bool primary)
 {
     if (STB_DREAMBOX == GetSTBType()) {
@@ -1218,6 +1245,9 @@ int LinuxDvbClose(Context_t  *context, char *type)
     if (video)
         LinuxDvbEventThreadStop();
 
+    if (audio)
+        BcmAoRelease();
+
     /* with -b the stop has ended the buffering thread as well */
     getLinuxDVBMutex();
 
@@ -1401,7 +1431,9 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
 
         writer = getWriter(Encoding);
         dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
-        
+        if (!LinuxDvbIsBcmAo(writer))
+            BcmAoRelease();
+
         if (writer == NULL)
         {
             linuxdvb_err("cannot found writer for encoding %s using default\n", Encoding);
@@ -1438,6 +1470,11 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
             }
             timing_after_switch = 1;
         }
+        /* After the bypass mode: with that the driver of the Vu+ 4K models
+         * connects its own decoder to HDMI again, and takes the output from a
+         * TrueHD output that runs already */
+        if (LinuxDvbIsBcmAo(writer))
+            BcmAoPrepare();
         /* OpenBH: armed at every audio start, as the OpenBH version that
          * works on the Vu+ Ultimo 4K / Duo 4K SE did */
         eac3Restart = 0;
@@ -1660,6 +1697,8 @@ int LinuxDvbPause(Context_t  *context __attribute__((unused)), char *type) {
         }
     }
     
+    if (audio)
+        BcmAoPause(1);
     if (audio && audiofd != -1)
     {
         if (ioctl(audiofd, AUDIO_PAUSE, NULL) == -1)
@@ -1692,6 +1731,8 @@ int LinuxDvbContinue(Context_t  *context __attribute__((unused)), char * type) {
         }
     }
 
+    if (audio)
+        BcmAoPause(0);
     if (audio && audiofd != -1 && !audioStopped)
     {
         if (ioctl(audiofd, AUDIO_CONTINUE, NULL) == -1)
@@ -1916,6 +1957,14 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
                     linuxdvb_err("failed to obtain audio encoding\n");
                     ret = cERR_LINUXDVB_ERROR;
                 }
+                /* TrueHD: drops what is queued from before the seek. A switch
+                 * away from it can seek first, with the new track selected
+                 * already: the restart below would take the decoder from the
+                 * output that still plays, and leave its buffer full */
+                if (LinuxDvbIsBcmAo(writer))
+                    writer->reset();
+                else if (writer)
+                    BcmAoRelease();
                 if (writer && writer->caps->dvbStreamType == AUDIOTYPE_RAW)
                 {
                     if (writer->reset)
@@ -1939,8 +1988,12 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
                     LinuxDvbRestoreAudioChannel();
                 }
                 /* On HiSilicon DASH, stopping a running E-AC-3 decoder on
-                 * seek can leave its clock stuck after PLAY. */
-                else if (writer && audioRunning &&
+                 * seek can leave its clock stuck after PLAY.
+                 * Not for TrueHD of bcm_ao.c, which has the codec number of
+                 * AC3: the bypass mode takes HDMI from its output, which opens
+                 * it again 0.2 s later, and the next skip in that moment hung
+                 * in the driver (Vu+ Duo 4K). */
+                else if (writer && audioRunning && !LinuxDvbIsBcmAo(writer) &&
                          !(context->playback && context->playback->isDash &&
                            GetSTBType() == STB_HISILICON &&
                            writer->caps->dvbStreamType == AUDIOTYPE_AC3_PLUS) &&
@@ -2053,7 +2106,7 @@ int LinuxDvbPts(Context_t  *context __attribute__((unused)), unsigned long long 
     }
     else if (ret != cERR_LINUXDVB_NO_ERROR)
     {
-        if (audiofd > -1 && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&current))
+        if (audiofd > -1 && !LinuxDvbAudioClock(&current))
         {
             ret = cERR_LINUXDVB_NO_ERROR;
             current = PosBoundApply(&audioPosBound, current);
@@ -2121,6 +2174,21 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
 
                 writer = getWriter(Encoding);
                 dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
+
+                /* another codec: the DVB decoder gets the audio output back */
+                if (!LinuxDvbIsBcmAo(writer))
+                    BcmAoRelease();
+                else
+                {
+                    /* what is queued of the old TrueHD track must not play on,
+                     * the new one starts at the position */
+                    writer->reset();
+                    if (BcmAoRunning())
+                    {
+                        linuxdvb_printf(10, "TrueHD -> TrueHD switch: flush only\n");
+                        goto audio_switch_done;
+                    }
+                }
 
                 /* OpenBH (02397bd): once DD+ passthrough is up and has had
                  * its un-sticking restart, a later DD+ -> DD+ track switch
@@ -2254,6 +2322,12 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
                         goto audio_switch_done;
                     }
                     timing_after_switch = 1;
+                }
+                /* before the DVB decoder is started, as in LinuxDvbPlay() */
+                if (LinuxDvbIsBcmAo(writer))
+                {
+                    BcmAoPrepare();
+                    BcmAoPause(context->playback->isPaused);
                 }
                 audioRunning = true;
                 if (ioctl(audiofd, AUDIO_PLAY) == -1)
@@ -3206,7 +3280,7 @@ void LinuxDvbDiag(LinuxDvbDiag_t *diag)
      * kernel log for each such request. */
     if (videofd >= 0 && videoPtsWritten && !LinuxDvbVideoClock(&pts))
         diag->videoPts = (int64_t)pts;
-    if (audiofd >= 0 && audioDataWritten && !ioctl(audiofd, AUDIO_GET_PTS, (void*)&pts))
+    if (audiofd >= 0 && audioDataWritten && !LinuxDvbAudioClock(&pts))
         diag->audioPts = (int64_t)pts;
     diag->writeDev = __atomic_load_n(&diagWriteDev, __ATOMIC_ACQUIRE);
     diag->writeMs = diag->writeDev ? (int64_t)(uint32_t)(DiagNowMs() - diagWriteStartMs) : 0;

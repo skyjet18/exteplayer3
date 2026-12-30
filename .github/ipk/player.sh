@@ -72,7 +72,7 @@ for f in main/*.c tools/*.c container/container.c container/container_ffmpeg.c \
     manager/*.c playback/*.c \
     output/output.c output/output_subtitle.c output/graphic_subtitle.c output/linuxdvb_buffering.c \
     output/writer/common/*.c external/ffmpeg/src/*.c external/flv2mpeg4/src/*.c external/plugins/src/*.c \
-    output/linuxdvb_mipsel.c output/writer/mipsel/*.c $PLAYER_EXTRA; do
+    output/linuxdvb_mipsel.c output/bcm_ao.c output/writer/mipsel/*.c $PLAYER_EXTRA; do
     if [ -f "$f" ]; then
         SOURCES="$SOURCES $f"
     else

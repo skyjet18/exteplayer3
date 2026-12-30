@@ -24,7 +24,7 @@ ${CC:-cc} ${CFLAGS:-} -g -Werror=format -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SO
     container/container.c container/container_ffmpeg.c \
     manager/manager.c manager/audio.c manager/video.c manager/subtitle.c \
     playback/playback.c output/output.c output/output_subtitle.c output/graphic_subtitle.c \
-    output/linuxdvb_fake.c output/linuxdvb_buffering.c \
+    output/linuxdvb_fake.c tests/bcm_ao_stub.c output/linuxdvb_buffering.c \
     output/writer/common/pes.c output/writer/common/misc.c output/writer/common/writer.c \
     output/writer/mipsel/*.c external/ffmpeg/src/bitstream.c \
     external/ffmpeg/src/latmenc.c external/ffmpeg/src/mpeg4audio.c \
@@ -36,7 +36,7 @@ ${CC:-cc} ${CFLAGS:-} -g -Werror=format -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SO
 # ASan global registration retains unrelated container command handlers.
 ${CC:-cc} ${CFLAGS:-} -fno-sanitize=address -g -ffunction-sections -fdata-sections \
     -Wno-deprecated-declarations -Iinclude -Iexternal \
-    -I"$FFMPEG_SOURCE" -I"$FFMPEG_BUILD" tests/http_seek_test.c tools/debug.c \
+    -I"$FFMPEG_SOURCE" -I"$FFMPEG_BUILD" tests/http_seek_test.c tools/debug.c tests/bcm_ao_stub.c \
     "$FFMPEG_BUILD/libavformat/libavformat.a" "$FFMPEG_BUILD/libavcodec/libavcodec.a" \
     "$FFMPEG_BUILD/libswresample/libswresample.a" "$FFMPEG_BUILD/libavutil/libavutil.a" \
     ${FFMPEG_EXTRA_LIBS:-} -Wl,--gc-sections -pthread -lm -o "$output-http-seek"

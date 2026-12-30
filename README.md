@@ -994,6 +994,29 @@ receivers on HDMI ARC stutter after the switch until the next seek, also at a
 clean start. `EP3_AC3_48K=0` turns this off. Track JSON stays as described
 above (`e` is `A_AC3`/`A_EAC3`, `sr` the rate of the source).
 
+### TrueHD and Dolby Atmos as they are (Broadcom receivers)
+
+The audio decoder of the Vu+ 4K and GigaBlue 4K receivers does not take
+TrueHD, but their HDMI output can send it. `output/bcm_ao.c` packs TrueHD
+(with its Atmos data) into the IEC 61937 bursts HDMI needs and starts them in
+step with the picture. It has two ways to the output, both provided by
+oe-alliance-core:
+
+- `/dev/truehd_hbr` of the kernel module `truehd-hbr` (Vu+ Solo 4K, Uno 4K,
+  Uno 4K SE, Zero 4K, Ultimo 4K, Duo 4K and Duo 4K SE);
+- the passthrough buffer of `nxserver`, when it runs with
+  `-enablePassthroughAudioPlayback` (Vu+ Duo 4K Lite, GigaBlue Quad 4K, UE 4K
+  and Quad 4K Pro).
+
+It is used when one of them is there and the receiver is set to passthrough
+(`/proc/stb/audio/ac3`). On all other images and receivers, with `-s`, `-K`,
+`-X`, `--truehd-eac3`, for MLP and for TrueHD at 44.1, 88.2 or 176.4 kHz the
+track is decoded or transcoded as before. `e` in `a_l`/`a_c` is
+`A_BCMAO/TRUEHD` then.
+
+`/tmp/exteplayer3_no_bcmao` turns it off, `/tmp/exteplayer3_bcmao_delay` holds
+a lip sync offset in milliseconds (positive is later).
+
 ---
 
 ## 🔑 CENC keys per KID
@@ -2132,6 +2155,8 @@ also in OpenViX/exteplayer3)
   (OpenViX 10e6e62); on the other Vu+ 4K models
   [6612166](https://github.com/BlackHole/exteplayer3/commit/6612166), here only
   when the driver has the fix for it.
+- TrueHD and Dolby Atmos passthrough on Broadcom receivers, taken over:
+  [6612166](https://github.com/BlackHole/exteplayer3/commit/6612166).
 - The E-AC-3 encoder in the FFmpeg of the ipk packages (#60), as in
   oe-alliance-core [d87d3cc](https://github.com/oe-alliance/oe-alliance-core/commit/d87d3cc)
   and [e44beaa](https://github.com/oe-alliance/oe-alliance-core/commit/e44beaa).

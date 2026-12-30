@@ -196,7 +196,7 @@ jobs:
           echo "| receiver-only file | compiled on the host |"
           echo "|---|---|"
         } >> "$GITHUB_STEP_SUMMARY"
-        for f in output/linuxdvb_mipsel.c external/ffmpeg/src/*.c output/writer/mipsel/*.c \
+        for f in output/linuxdvb_mipsel.c output/bcm_ao.c external/ffmpeg/src/*.c output/writer/mipsel/*.c \
                  output/linuxdvb_sh4.c output/writer/sh4/*.c; do
           [ -f "$f" ] || continue
           grep -qxF "$f" "$RUNNER_TEMP/host-files.txt" && continue
