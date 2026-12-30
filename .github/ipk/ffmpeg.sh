@@ -28,6 +28,9 @@
 #     AArch64 (no package in ipk/): --arch=aarch64 with the options of
 #     OE-Alliance (--enable-armv8 --enable-vfp --enable-neon), -march=armv8-a
 #     --enable-libsrt (libsrt 1.5.4 from /opt/deps), not on MIPS
+#     muxers mp3, ac3, mpeg1system (mpeg), mpeg2vob, rtsp and encoders mp2,
+#     pcm_s16le added, as OE-Alliance; muxers wav, srt, webvtt and encoders
+#     srt, subrip, webvtt: sound and text subtitles into files
 #     --extra-ldflags: -L/-rpath-link of /opt/deps added
 #     OpenSSL 3.5 instead of 1.0.1j, librtmp 2.6, libbluray 1.3.4,
 #     libxml2 2.9.14 (all from /opt/deps)
@@ -88,9 +91,13 @@ ARGS=(--disable-stripping --enable-pic --enable-shared --enable-pthreads --enabl
       --enable-muxer=image2 --enable-muxer=mjpeg --enable-muxer=rawvideo --enable-muxer=mpeg2video
       --enable-muxer=matroska --enable-muxer=m4v --enable-muxer=image2pipe --enable-muxer=apng
       --enable-muxer=mpegts --enable-muxer=asf --enable-muxer=spdif
+      --enable-muxer=mp3 --enable-muxer=ac3 --enable-muxer=mpeg1system --enable-muxer=mpeg2vob --enable-muxer=rtsp
+      --enable-muxer=wav --enable-muxer=srt --enable-muxer=webvtt
       --disable-encoders --enable-encoder=libx264 --enable-encoder=ac3 --enable-encoder=eac3 --enable-encoder=aac
       --enable-encoder=mpeg1video --enable-encoder=ljpeg --enable-encoder=mjpeg --enable-encoder=mpeg4
       --enable-encoder=jpeg2000 --enable-encoder=jpegls --enable-encoder=png --enable-encoder=rawvideo
+      --enable-encoder=mp2 --enable-encoder=pcm_s16le
+      --enable-encoder=srt --enable-encoder=subrip --enable-encoder=webvtt
       --enable-encoder=wmav2 --enable-decoder=truehd --enable-decoder=mlp
       --disable-debug --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages
       "${ARCHOPTS[@]}"
@@ -122,6 +129,11 @@ for want in alsa bzlib libbluray libfreetype librtmp libtheora libx264 libxml2 l
     grep -q "^#define CONFIG_$(echo $want | tr a-z A-Z) 1" config.h || { echo "ERROR: $want not enabled"; exit 1; }
 done
 grep -q '^#define CONFIG_LIBX264_ENCODER 1' config_components.h || { echo "ERROR: libx264 encoder not enabled"; exit 1; }
+# configure only warns about a name it does not know
+for c in MP3_MUXER AC3_MUXER MPEG1SYSTEM_MUXER MPEG2VOB_MUXER RTSP_MUXER WAV_MUXER SRT_MUXER WEBVTT_MUXER \
+    MP2_ENCODER PCM_S16LE_ENCODER SRT_ENCODER SUBRIP_ENCODER WEBVTT_ENCODER; do
+    grep -q "^#define CONFIG_$c 1" config_components.h || { echo "ERROR: $c not enabled"; exit 1; }
+done
 # The NEON code written with intrinsics (H.264 with 10 bits, H.263
 # dequantisation) needs -mfpu=neon to compile, so configure finds no
 # intrinsics with the VFP flags and leaves it out. Switched on here, with that

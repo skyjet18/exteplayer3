@@ -248,6 +248,23 @@ run encode_libx264 '' $FFM -v error -f rawvideo -pix_fmt yuv420p -s 64x64 -r 25 
     -c:v libx264 -preset veryfast -f mpegts -y /tmp/x264.ts
 run encode_libx264_check '^h264$' $FFP -v error -select_streams v -show_entries stream=codec_name -of csv=p=0 /tmp/x264.ts
 rm -f /tmp/x264.ts
+# audio encoders, text subtitles and the output formats
+FMT=$(mktemp -d)
+printf '1\n00:00:00,500 --> 00:00:01,500\nfirst line\n\n' > $FMT/in.srt
+convert() {
+    # $1 output file, $2 codec it must have, rest: input and options
+    local file=$FMT/$1 codec=$2 name=write_${1#*.}
+    shift 2
+    run $name '' $FFM -v error "$@" -y "$file"
+    run ${name}_check "^$codec\$" $FFP -v error -show_entries stream=codec_name -of csv=p=0 "$file"
+}
+convert a.wav pcm_s16le -i /samples/sample.ts -map 0:a -c:a pcm_s16le
+convert a.ac3 ac3 -i /samples/sample.ts -map 0:a -c:a ac3
+convert a.mpg mp2 -i /samples/sample.ts -map 0:a -c:a mp2
+convert a.vob mp2 -i /samples/sample.ts -map 0:a -c:a mp2
+convert s.vtt webvtt -i $FMT/in.srt
+convert s.srt subrip -i $FMT/s.vtt
+rm -rf $FMT
 # the code for the CPU (NEON) and the C code decode the same pictures
 pictures() {
     # $1 file, rest: ffmpeg with options
