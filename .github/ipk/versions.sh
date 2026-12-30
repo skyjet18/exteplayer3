@@ -32,6 +32,11 @@ SRT_SHA256=d0a8b600fe1b4eaaf6277530e3cfc8f15b8ce4035f16af4a5eb5d4b123640cdd
 # their checksum is not stable
 X264_GIT=https://code.videolan.org/videolan/x264.git
 X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+# libdav1d, the AV1 decoder of FFmpeg for ARM and AArch64 (FFmpeg's own only
+# works with a hardware decoder); the version of OpenEmbedded
+DAV1D_VERSION=1.6.0
+DAV1D_URL=https://download.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1.6.0.tar.xz
+DAV1D_SHA256=bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7
 # target (ARCH: Debian architecture armhf, mipsel or arm64, armhf by default)
 case ${ARCH:-armhf} in
     armhf)
@@ -42,6 +47,7 @@ case ${ARCH:-armhf} in
         TRIPLET=arm-linux-gnueabihf
         OPENSSL_TARGET=linux-armv4
         HASHSTYLE="-Wl,--hash-style=gnu"
+        MESON_CPU="arm armv7a"
         LABEL=armv7ahf
         ;;
     mipsel)
@@ -52,6 +58,7 @@ case ${ARCH:-armhf} in
         OPENSSL_TARGET=linux-mips32
         # MIPS has no GNU hash style (not in the line of the package either)
         HASHSTYLE=""
+        MESON_CPU=""
         LABEL=mips32el
         ;;
     arm64)
@@ -61,6 +68,7 @@ case ${ARCH:-armhf} in
         TRIPLET=aarch64-linux-gnu
         OPENSSL_TARGET=linux-aarch64
         HASHSTYLE="-Wl,--hash-style=gnu"
+        MESON_CPU="aarch64 armv8-a"
         LABEL=aarch64
         ;;
 esac

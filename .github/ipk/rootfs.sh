@@ -59,6 +59,7 @@ fetch "$LIBXML2_URL" "$LIBXML2_SHA256"
 fetch "$UDFREAD_URL" "$UDFREAD_SHA256"
 fetch "$BLURAY_URL" "$BLURAY_SHA256"
 fetch "$SRT_URL" "$SRT_SHA256"
+fetch "$DAV1D_URL" "$DAV1D_SHA256"
 git init -q $SRCS/rtmpdump
 # git.ffmpeg.org answers with an HTTP error now and then: a few attempts
 for i in 1 2 3 4 5; do
@@ -83,6 +84,10 @@ sudo rm -rf "$R/build/x264/.git"
 
 sudo cp "$HERE/versions.sh" "$HERE/deps.sh" "$R/build/"
 sudo chroot "$R" /usr/bin/env ARCH=$ARCH /bin/bash /build/deps.sh
+# not on MIPS: no assembler code for it in dav1d, far too slow
+if [ $ARCH != mipsel ]; then
+    bash "$HERE/dav1d.sh" "$R"
+fi
 sudo rm -rf "$R/build"
 
 sudo tee "$R/versions.sh" <<'EOF'

@@ -28,6 +28,7 @@
 #     AArch64 (no package in ipk/): --arch=aarch64 with the options of
 #     OE-Alliance (--enable-armv8 --enable-vfp --enable-neon), -march=armv8-a
 #     --enable-libsrt (libsrt 1.5.4 from /opt/deps), not on MIPS
+#     --enable-libdav1d (AV1 decoder, from /opt/deps), not on MIPS
 #     muxers mp3, ac3, mpeg1system (mpeg), mpeg2vob, rtsp and encoders mp2,
 #     pcm_s16le added, as OE-Alliance; muxers wav, srt, webvtt and encoders
 #     srt, subrip, webvtt: sound and text subtitles into files
@@ -76,6 +77,11 @@ case ${ARCH:-armhf} in
     mipsel) SRTOPT=--disable-libsrt; SRTWANT="" ;;
     *) SRTOPT=--enable-libsrt; SRTWANT=libsrt ;;
 esac
+# AV1 decoder (as OE-Alliance), not on MIPS: far too slow there
+case ${ARCH:-armhf} in
+    mipsel) DAV1DOPT=--disable-libdav1d; DAV1DWANT="" ;;
+    *) DAV1DOPT=--enable-libdav1d; DAV1DWANT=libdav1d ;;
+esac
 
 ARGS=(--disable-stripping --enable-pic --enable-shared --enable-pthreads --enable-nonfree
       --cc="gcc $ARCHFLAGS" --arch=$FFARCH --target-os=linux
@@ -104,7 +110,7 @@ ARGS=(--disable-stripping --enable-pic --enable-shared --enable-pthreads --enabl
       --libdir=/usr/lib --shlibdir=/usr/lib --datadir=/usr/share/ffmpeg
       --disable-mipsdsp --disable-mipsdspr2 --cpu=generic --pkg-config=pkg-config
       ${LATEOPTS[@]+"${LATEOPTS[@]}"} --enable-alsa --disable-altivec --enable-avcodec --enable-avdevice --enable-avfilter
-      --enable-avformat --enable-bzlib --disable-libdav1d --disable-libfdk-aac --enable-gpl --disable-libgsm
+      --enable-avformat --enable-bzlib $DAV1DOPT --disable-libfdk-aac --enable-gpl --disable-libgsm
       --disable-indev=jack --enable-libbluray --enable-protocol=bluray --enable-libfreetype --disable-libopus
       --enable-librtmp --disable-libv4l2 --disable-libvorbis --enable-libxml2 --enable-lzma --disable-libmfx
       --disable-libmp3lame --enable-openssl --disable-sdl2 --disable-libspeex $SRTOPT
@@ -125,7 +131,7 @@ cp ffbuild/config.log config.h ffbuild/config.mak $OUT/
 grep -E '^(ARCH|C compiler|C library|runtime cpu detection|standalone assembly|inline assembly|ARMv|VFP|NEON|THUMB|MIPS|MMI|MSA|License|network support)' $OUT/configure.log
 sed -n '/^External libraries:/,/^$/p' $OUT/configure.log
 # what the line asks for and configure did not enable
-for want in alsa bzlib libbluray libfreetype librtmp libtheora libx264 libxml2 lzma openssl zlib $SRTWANT; do
+for want in alsa bzlib libbluray libfreetype librtmp libtheora libx264 libxml2 lzma openssl zlib $SRTWANT $DAV1DWANT; do
     grep -q "^#define CONFIG_$(echo $want | tr a-z A-Z) 1" config.h || { echo "ERROR: $want not enabled"; exit 1; }
 done
 grep -q '^#define CONFIG_LIBX264_ENCODER 1' config_components.h || { echo "ERROR: libx264 encoder not enabled"; exit 1; }

@@ -288,6 +288,11 @@ same_pictures() {
 for s in sample hi10; do
     same_pictures c_code_$s /samples/$s.mp4 $FFM -cpuflags 0
 done
+AV1=""
+if grep -q -- '--enable-libdav1d' $FF/FFMPEG_OPTIONS 2> /dev/null; then
+    AV1=av1
+    run decode_av1 'av1 \(libdav1d\)' $FFM -hide_banner -i /samples/av1.mp4 -c:v rawvideo -f rawvideo -y /dev/null
+fi
 if [ "${ARCH:-armhf}" = armhf ]; then
     # a CPU without NEON
     NO_NEON="env QEMU_CPU=cortex-a9,neon=off,vfp-d32=off"
@@ -295,7 +300,7 @@ if [ "${ARCH:-armhf}" = armhf ]; then
     if $NO_NEON LD_SHOW_AUXV=1 /bin/true | grep -qw neon; then
         fail no_neon_hwcap "the CPU has NEON"
     fi
-    for s in sample hi10; do
+    for s in sample hi10 $AV1; do
         same_pictures no_neon_$s /samples/$s.mp4 $NO_NEON $FFM
     done
     run no_neon_transcode '' $NO_NEON $FFM -v error -i /samples/sample.ts -map 0:a -c:a ac3 -f mpegts -y /dev/null
