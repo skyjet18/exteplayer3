@@ -22,6 +22,9 @@
 #     of the package (Debian's GCC defaults to Thumb-2 and VFPv3-D16);
 #     MIPS: the flags of the package unchanged (-mel -mabi=32 -mhard-float
 #     -march=mips32, no hash style)
+#     ARM: NEON code on, used only when the CPU has NEON (runtime check:
+#     --enable-runtime-cpudetect); the line of the package had it off. The
+#     compiler flags stay at VFP, so the package still runs without NEON
 #     AArch64 (no package in ipk/): --arch=aarch64 with the options of
 #     OE-Alliance (--enable-armv8 --enable-vfp --enable-neon), -march=armv8-a
 #     --enable-libsrt (libsrt 1.5.4 from /opt/deps), not on MIPS
@@ -48,7 +51,7 @@ case ${ARCH:-armhf} in
     armhf)
         FFARCH=arm
         ARCHOPTS=(--enable-armv6 --enable-armv6t2 --enable-vfp --enable-neon)
-        LATEOPTS=(--disable-neon)
+        LATEOPTS=(--enable-runtime-cpudetect)
         ;;
     mipsel)
         FFARCH=mipsel
@@ -119,6 +122,22 @@ for want in alsa bzlib libbluray libfreetype librtmp libtheora libx264 libxml2 l
     grep -q "^#define CONFIG_$(echo $want | tr a-z A-Z) 1" config.h || { echo "ERROR: $want not enabled"; exit 1; }
 done
 grep -q '^#define CONFIG_LIBX264_ENCODER 1' config_components.h || { echo "ERROR: libx264 encoder not enabled"; exit 1; }
+# The NEON code written with intrinsics (H.264 with 10 bits, H.263
+# dequantisation) needs -mfpu=neon to compile, so configure finds no
+# intrinsics with the VFP flags and leaves it out. Switched on here, with that
+# flag for these files only: their functions are used after the runtime check.
+if [ "${ARCH:-armhf}" = armhf ]; then
+    grep -q '^#define HAVE_NEON 1' config.h || { echo "ERROR: NEON not enabled"; exit 1; }
+    sed -i 's/^#define HAVE_INTRINSICS_NEON 0$/#define HAVE_INTRINSICS_NEON 1/' config.h
+    sed -i -e 's/^!HAVE_INTRINSICS_NEON=yes$/HAVE_INTRINSICS_NEON=yes/' -e 's/^INTRINSICS=none$/INTRINSICS=neon/' ffbuild/config.mak
+    grep -q '^#define HAVE_INTRINSICS_NEON 1' config.h
+    grep -q '^HAVE_INTRINSICS_NEON=yes' ffbuild/config.mak
+    grep -q '^INTRINSICS=neon' ffbuild/config.mak
+    for o in libavcodec/arm/h264_10bit_neon.o libavcodec/neon/mpegvideo.o; do
+        echo "$o: CFLAGS += -mfpu=neon" >> ffbuild/config.mak
+    done
+    cp config.h ffbuild/config.mak $OUT/
+fi
 # libavformat/libsrt.c uses IN6_IS_ADDR_* (via srt.h); in glibc 2.19 these
 # macros need s6_addr32, which <netinet/in.h> only defines with __USE_MISC,
 # not with the _XOPEN_SOURCE=600 of FFmpeg: _GNU_SOURCE for this file only
