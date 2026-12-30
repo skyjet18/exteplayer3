@@ -204,6 +204,142 @@ static void aac_offset_case(int64_t offset)
     avcodec_parameters_free(&stream.codecpar);
 }
 
+/* Where a selected track goes on when a part of the stream has other PIDs. */
+static void follow_stream_case(void)
+{
+    AVFormatContext *av = avformat_alloc_context();
+    AVInputFormat hls = {.name = "hls"}, ts = {.name = "mpegts"}, mkv = {.name = "matroska"};
+    AVStream *st[6];
+    Track_t video = {.Id = 0}, audio = {.Id = 1};
+    AVProgram *program;
+    int i;
+
+    /* 0 video and 1 audio of the programme, 2 and 3 of the advert, 4 audio of
+     * another codec, 5 audio of another playlist */
+    for (i = 0; i < 6; i++) {
+        st[i] = avformat_new_stream(av, NULL);
+        st[i]->id = i == 5;
+        st[i]->codecpar->codec_type = i == 0 || i == 2 ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
+        st[i]->codecpar->codec_id = i == 0 || i == 2 ? AV_CODEC_ID_H264 : i == 4 ? AV_CODEC_ID_AC3 : AV_CODEC_ID_AAC;
+    }
+    avContextTab[0] = av;
+    av->iformat = &hls;
+    startStreams = 2;
+    memset(trackFollow, 0, sizeof(trackFollow));
+    video.stream = st[0];
+    audio.stream = st[1];
+    assert(stream_is_replacement(av, st[2]) && stream_is_replacement(av, st[3]));
+    assert(!stream_is_replacement(av, st[0]) && !stream_is_replacement(av, st[4]) && !stream_is_replacement(av, st[5]));
+    track_follow_stream(&audio, st[4], 1, 1);
+    track_follow_stream(&audio, st[5], 1, 1);
+    track_follow_stream(&audio, st[2], 1, 1);
+    assert(audio.stream == st[1]);
+    track_follow_stream(NULL, st[3], 1, 1);
+    /* the advert, then the programme again, twice */
+    for (i = 0; i < 2 * 200; i++) {
+        AVStream *now = st[i / 100 % 2 ? 3 : 1];
+        track_follow_stream(&audio, now, 1, 1);
+        track_follow_stream(&video, st[i / 100 % 2 ? 2 : 0], 0, 1);
+        assert(audio.stream == now && video.stream == st[i / 100 % 2 ? 2 : 0]);
+    }
+    /* A last frame of the advert, given out late: video waits for a keyframe,
+     * audio is back at once, and the next advert is followed all the same. */
+    track_follow_stream(&video, st[0], 0, 1);
+    track_follow_stream(&audio, st[1], 1, 1);
+    for (i = 0; i < 10; i++) {
+        track_follow_stream(&video, st[0], 0, 0);
+        track_follow_stream(&audio, st[1], 1, 1);
+    }
+    track_follow_stream(&video, st[2], 0, 0);
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(video.stream == st[0]);
+    for (i = 0; i < 100; i++) {
+        track_follow_stream(&video, st[0], 0, 0);
+        track_follow_stream(&audio, st[1], 1, 1);
+        assert(video.stream == st[0] && audio.stream == st[1]);
+    }
+    track_follow_stream(&video, st[2], 0, 1);
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(video.stream == st[2] && audio.stream == st[3]);
+    /* a stream without keyframe flags is followed after a second */
+    for (i = 0; i < TRACK_FOLLOW_BESIDE; i++) {
+        assert(video.stream == st[2]);
+        track_follow_stream(&video, st[0], 0, 0);
+    }
+    assert(video.stream == st[0]);
+    /* a second audio track beside the first one */
+    audio.stream = st[1];
+    memset(trackFollow, 0, sizeof(trackFollow));
+    for (i = 0; i < 100; i++) {
+        track_follow_stream(&audio, st[1], 1, 1);
+        if (i > 0)
+            assert(audio.stream == st[1]);
+        if (i < 50 && st[3]->discard != AVDISCARD_ALL)
+            track_follow_stream(&audio, st[3], 1, 1);
+    }
+    assert(audio.stream == st[1] && st[3]->discard == AVDISCARD_ALL && !stream_is_replacement(av, st[3]));
+    /* two audio streams of the playlist at the start: which one is not known */
+    av_dict_free(&st[3]->metadata);
+    startStreams = 5;
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(audio.stream == st[1]);
+    /* MPEG-TS: by the program */
+    av->iformat = &ts;
+    program = av_new_program(av, 1);
+    av_program_add_stream_index(av, 1, 0);
+    av_program_add_stream_index(av, 1, 1);
+    av_program_add_stream_index(av, 1, 3);
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(audio.stream == st[1]);
+    program->nb_stream_indexes = 0;
+    av_program_add_stream_index(av, 1, 2);
+    av_program_add_stream_index(av, 1, 3);
+    av_program_add_stream_index(av, 1, 5);
+    track_follow_stream(&audio, st[5], 1, 1);
+    assert(audio.stream == st[1]);
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(audio.stream == st[3] && !stream_is_replacement(av, st[3]));
+    /* no program lists 0 and 1 now: kept open, unlike what one lists */
+    assert(stream_waits(av, st[0]) && stream_waits(av, st[1]) && !stream_waits(av, st[2]));
+    av->iformat = &hls;
+    assert(!stream_waits(av, st[0]));
+    av->iformat = &ts;
+    /* The advert has a PMT of another PID; back at the first one the demuxer
+     * keeps the streams of the advert in the program. */
+    av->iformat = &ts;
+    memset(trackFollow, 0, sizeof(trackFollow));
+    audio.stream = st[1];
+    program->nb_stream_indexes = 0;
+    program->pmt_pid = 0x1000;
+    av_program_add_stream_index(av, 1, 0);
+    av_program_add_stream_index(av, 1, 1);
+    track_follow_stream(&audio, st[1], 1, 1);
+    program->pmt_pid = 0x1100;
+    program->nb_stream_indexes = 0;
+    av_program_add_stream_index(av, 1, 2);
+    av_program_add_stream_index(av, 1, 3);
+    for (i = 0; i < 100; i++)
+        track_follow_stream(&audio, st[3], 1, 1);
+    assert(audio.stream == st[3]);
+    track_follow_stream(&audio, st[1], 1, 1);
+    assert(audio.stream == st[3]);
+    program->pmt_pid = 0x1000;
+    track_follow_stream(&audio, st[1], 1, 1);
+    assert(audio.stream == st[1] && program->stream_index[1] == 1);
+    track_follow_stream(&audio, st[3], 1, 1);
+    assert(audio.stream == st[1]);
+    audio.stream = st[3];
+    /* no other container */
+    av->iformat = &mkv;
+    track_follow_stream(&audio, st[1], 1, 1);
+    assert(audio.stream == st[3]);
+    startStreams = 0;
+    memset(trackFollow, 0, sizeof(trackFollow));
+    avContextTab[0] = NULL;
+    av->iformat = NULL;
+    avformat_free_context(av);
+}
+
 /* E-AC-3 syncframe header of 16 bytes (frmsiz 7), 48 kHz, 6 blocks, bsid 16:
  * independent (strmtyp 0) or dependent (strmtyp 1) of substream 0. */
 static void eac3_header(uint8_t *f, unsigned int strmtyp, unsigned int acmod, unsigned int lfeon)
@@ -1362,6 +1498,7 @@ int main(void)
     aac_offset_case(8900);
     aac_offset_case(13500);
     aac_offset_case(-13500);
+    follow_stream_case();
     {
         AVStream video = {.id = 11}, audio = {.id = 11};
         Track_t selected_video = {.Id = 11, .AVIdx = 0, .stream = &video};

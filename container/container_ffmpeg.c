@@ -1517,6 +1517,236 @@ static int stream_track_id(const AVFormatContext *av, const AVStream *stream)
     return stream->id;
 }
 
+/* An advert in a stream of the server can have other PIDs than the programme.
+ * With EXT-X-DISCONTINUITY the HLS demuxer hides that; without the tag, and
+ * in a plain MPEG-TS, its streams are new ones and the old ones have no more
+ * packets, so picture and sound stood still, for good when the playback had
+ * begun in the advert. A selected track goes on in such a stream. */
+static unsigned int startStreams; /* of the first input when the play thread began */
+
+/* MPEG audio of a new PID is called MP3 until its first frame was parsed. */
+static enum AVCodecID stream_codec(AVStream *stream)
+{
+    enum AVCodecID id = get_codecpar(stream)->codec_id;
+    return id == AV_CODEC_ID_MP2 ? AV_CODEC_ID_MP3 : id;
+}
+
+/* 1: replacement carries on what current was. MPEG-TS: the program has lost
+ * the one and has got the other, its first stream of that type. HLS knows no
+ * programs of a segment: the only stream of its type that the playlist (the
+ * stream id) had at the start stands for the later ones. */
+static int stream_carries_on(const AVFormatContext *av, AVStream *current, AVStream *replacement)
+{
+    unsigned int i, j;
+
+    if (!current || current == replacement ||
+        get_codecpar(replacement)->codec_type != get_codecpar(current)->codec_type ||
+        stream_codec(replacement) != stream_codec(current) ||
+        av_dict_get(replacement->metadata, "ep3_beside", NULL, 0))
+    {
+        return 0;
+    }
+    if (is_hls_input(av))
+    {
+        unsigned int count = 0;
+        if (replacement->id != current->id)
+        {
+            return 0;
+        }
+        for (i = 0; i < startStreams && i < av->nb_streams; i++)
+        {
+            if (av->streams[i]->id == current->id &&
+                get_codecpar(av->streams[i])->codec_type == get_codecpar(current)->codec_type)
+            {
+                count++;
+            }
+        }
+        return count == 1;
+    }
+    if (!av->iformat || strcmp(av->iformat->name, "mpegts"))
+    {
+        return 0;
+    }
+    for (i = 0; i < av->nb_programs; i++)
+    {
+        for (j = 0; j < av->programs[i]->nb_stream_indexes; j++)
+        {
+            if (av->programs[i]->stream_index[j] == (unsigned int)current->index)
+            {
+                return 0;
+            }
+        }
+    }
+    for (i = 0; i < av->nb_programs; i++)
+    {
+        for (j = 0; j < av->programs[i]->nb_stream_indexes; j++)
+        {
+            AVStream *stream = av->streams[av->programs[i]->stream_index[j]];
+            if (get_codecpar(stream)->codec_type != get_codecpar(current)->codec_type)
+            {
+                continue;
+            }
+            if (stream == replacement)
+            {
+                return 1;
+            }
+            break;
+        }
+    }
+    return 0;
+}
+
+/* The program that lists stream, *at: where in its list. */
+static AVProgram *stream_program(const AVFormatContext *av, const AVStream *stream, unsigned int *at)
+{
+    unsigned int i;
+
+    for (i = 0; i < av->nb_programs; i++)
+    {
+        for (*at = 0; *at < av->programs[i]->nb_stream_indexes; ++*at)
+        {
+            if (av->programs[i]->stream_index[*at] == (unsigned int)stream->index)
+            {
+                return av->programs[i];
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Notes in which PMT the program had a stream of a track. */
+static void stream_note_pmt(const AVFormatContext *av, AVStream *stream)
+{
+    unsigned int at;
+    AVProgram *program = stream_program(av, stream, &at);
+
+    if (program && program->pmt_pid > 0)
+    {
+        av_dict_set_int(&stream->metadata, "ep3_pmt", program->pmt_pid, 0);
+    }
+}
+
+/* An advert can have a PMT of another PID, too. Back at the first PMT the
+ * demuxer takes it for the one it has parsed already and keeps the streams
+ * of the advert in the program: put right here, by the PID the PAT names. */
+static void program_put_back(const AVFormatContext *av, AVStream *current, AVStream *stream)
+{
+    unsigned int at, other;
+    AVDictionaryEntry *was = av_dict_get(stream->metadata, "ep3_pmt", NULL, 0);
+    AVDictionaryEntry *is = av_dict_get(current->metadata, "ep3_pmt", NULL, 0);
+    AVProgram *program = was && is ? stream_program(av, current, &at) : NULL;
+
+    if (program && atoi(was->value) == program->pmt_pid && atoi(is->value) != program->pmt_pid &&
+        get_codecpar(stream)->codec_type == get_codecpar(current)->codec_type &&
+        !stream_program(av, stream, &other))
+    {
+        program->stream_index[at] = stream->index;
+    }
+}
+
+typedef struct
+{
+    AVStream *from;       /* the stream before the last change */
+    unsigned int packets; /* read of the present one since then */
+    unsigned int returns; /* changes back after a few packets, in a row */
+    unsigned int waiting; /* video packets that could not be started with */
+} TrackFollow_t;
+static TrackFollow_t trackFollow[2]; /* video, audio */
+
+/* Play thread, under the lock, for each packet of the first input. A stream
+ * that comes beside the present one (a second audio track added to a live
+ * stream) is no replacement: the old one has packets again at once, time and
+ * again. It is left alone from then on, as a track of its own. Once is no
+ * proof: the demuxer gives the last frame of a PID out when that PID comes
+ * back, after a seek or at the end. For video such a frame is not followed at
+ * all, a new part starts with a keyframe. */
+#define TRACK_FOLLOW_BESIDE  25
+#define TRACK_FOLLOW_RETURNS 3
+static void track_follow_stream(Track_t *track, AVStream *stream, int audio, int keyframe)
+{
+    TrackFollow_t *follow = &trackFollow[audio];
+    AVStream *current = track ? track->stream : NULL;
+
+    if (!current || track->AVIdx != 0)
+    {
+        return;
+    }
+    if (current == stream)
+    {
+        if (!follow->packets++)
+        {
+            stream_note_pmt(avContextTab[0], stream);
+        }
+        if (follow->packets >= TRACK_FOLLOW_BESIDE)
+        {
+            follow->returns = 0;
+        }
+        follow->waiting = 0;
+        return;
+    }
+    program_put_back(avContextTab[0], current, stream);
+    if (!stream_carries_on(avContextTab[0], current, stream))
+    {
+        return;
+    }
+    if (!audio && !keyframe && ++follow->waiting < TRACK_FOLLOW_BESIDE)
+    {
+        return;
+    }
+    follow->waiting = 0;
+    if (follow->from == stream && follow->packets < TRACK_FOLLOW_BESIDE &&
+        ++follow->returns >= TRACK_FOLLOW_RETURNS)
+    {
+        av_dict_set(&current->metadata, "ep3_beside", "1", 0);
+        current->discard = AVDISCARD_ALL;
+        ffmpeg_printf(1, "stream %d is beside stream %d, no replacement\n", current->index, stream->index);
+        follow->from = NULL;
+        follow->returns = 0;
+    }
+    else
+    {
+        follow->from = current;
+        ffmpeg_printf(1, "%s track %d goes on in stream %d\n", audio ? "audio" : "video", track->Id, stream->index);
+    }
+    follow->packets = 1;
+    track->stream = stream;
+    stream_note_pmt(avContextTab[0], stream);
+}
+
+/* 1: picture or sound of a MPEG-TS that no program lists now. The demuxer
+ * knows the streams at the end of a file from its search for the duration;
+ * discarded, they would never be seen when the program gets to them. */
+static int stream_waits(const AVFormatContext *av, const AVStream *stream)
+{
+    unsigned int at;
+    enum AVMediaType type = get_codecpar(stream)->codec_type;
+
+    return av == avContextTab[0] && av->iformat && !strcmp(av->iformat->name, "mpegts") &&
+           (type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO) &&
+           !stream_program(av, stream, &at);
+}
+
+/* 1: not a track of the list, but where one of it goes on. HLS only: a plain
+ * MPEG-TS is listed by its program, which has the new streams alone. */
+static int stream_is_replacement(const AVFormatContext *av, AVStream *stream)
+{
+    unsigned int i;
+
+    if (av != avContextTab[0] || !is_hls_input(av) || !startStreams ||
+        (unsigned int)stream->index < startStreams)
+    {
+        return 0;
+    }
+    for (i = 0; i < startStreams && i < av->nb_streams; i++)
+    {
+        if (stream_carries_on(av, av->streams[i], stream))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* A stream whose codec is not known yet (codec_id NONE, e.g. a private
  * MPEG-TS stream_type 0x80-0xFF) is left open by container_ffmpeg_update_tracks():
  * the MPEG-TS demuxer skips a discarded stream before it asks for probing
@@ -4596,6 +4826,8 @@ static void FFMPEGThread(Context_t *context)
     ls_default = STB_DREAMBOX == GetSTBType();
     fake_range_reset(&fakeRange);
     ptsClock.preserve_timeline = context->playback->isDash;
+    startStreams = avContextTab[0] ? avContextTab[0]->nb_streams : 0;
+    memset(trackFollow, 0, sizeof(trackFollow));
     pts_clock_reset(&ptsClock, 0);
     if (avContextTab[0] && (use_custom_io[0] || avContextTab[0]->duration > 0) &&
         avContextTab[0]->start_time != AV_NOPTS_VALUE)
@@ -5383,6 +5615,13 @@ static void FFMPEGThread(Context_t *context)
                 if (context->manager->subtitle->Command(context, MANAGER_GET_TRACK, &subtitleTrack) < 0)
                 {
                     ffmpeg_err("error getting subtitle track\n");
+                }
+
+                if (cAVIdx == 0)
+                {
+                    track_follow_stream(videoTrack, avContextTab[0]->streams[packet.stream_index], 0,
+                                        packet.flags & AV_PKT_FLAG_KEY);
+                    track_follow_stream(audioTrack, avContextTab[0]->streams[packet.stream_index], 1, 1);
                 }
             }
             else
@@ -8061,6 +8300,10 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                 stream->discard = AVDISCARD_ALL;
                 continue;
             }
+            if (stream_is_replacement(avContext, stream))
+            {
+                continue;
+            }
             if (get_codecpar(stream)->codec_type == AVMEDIA_TYPE_VIDEO &&
                 ((auto_dash && n != dash_video) ||
                  (g_sel_program_id <= 0 && !video_allowed(stream))))
@@ -8080,6 +8323,12 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
                         isStreamFromSelProg = 1;
                         break;
                     }
+                }
+
+                if (stream_waits(avContext, stream))
+                {
+                    stream->discard = AVDISCARD_DEFAULT;
+                    continue;
                 }
 
                 if (!isStreamFromSelProg) {
