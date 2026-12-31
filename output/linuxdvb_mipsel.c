@@ -1960,11 +1960,18 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
                 /* TrueHD: drops what is queued from before the seek. A switch
                  * away from it can seek first, with the new track selected
                  * already: the restart below would take the decoder from the
-                 * output that still plays, and leave its buffer full */
+                 * output that still plays, and leave its buffer full. The DVB
+                 * decoder is stopped for it, see LinuxDvbSwitch() */
                 if (LinuxDvbIsBcmAo(writer))
                     writer->reset();
-                else if (writer)
+                else if (writer && BcmAoRunning())
+                {
+                    if (audioRunning && ioctl(audiofd, AUDIO_STOP, NULL) == -1)
+                        linuxdvb_err("AUDIO_STOP: ERROR %d, %s\n", errno, strerror(errno));
                     BcmAoRelease();
+                    if (audioRunning && ioctl(audiofd, AUDIO_PLAY, NULL) == -1)
+                        linuxdvb_err("AUDIO_PLAY: ERROR %d, %s\n", errno, strerror(errno));
+                }
                 if (writer && writer->caps->dvbStreamType == AUDIOTYPE_RAW)
                 {
                     if (writer->reset)
@@ -2136,7 +2143,7 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
     uint8_t audio = !strcmp("audio", type);
     uint8_t video = !strcmp("video", type);
     Writer_t *writer;
-    int ret = 0;
+    int ret = 0, saved_errno;
     bool eac3Box = false;
 
     linuxdvb_printf(10, "v%d a%d\n", video, audio);
@@ -2175,10 +2182,8 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
                 writer = getWriter(Encoding);
                 dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
 
-                /* another codec: the DVB decoder gets the audio output back */
-                if (!LinuxDvbIsBcmAo(writer))
-                    BcmAoRelease();
-                else
+                /* to another codec: BcmAoRelease() below, after the stop */
+                if (LinuxDvbIsBcmAo(writer))
                 {
                     /* what is queued of the old TrueHD track must not play on,
                      * the new one starts at the position */
@@ -2258,9 +2263,18 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
                 }
                 /* a DASH switch that fails below leaves the decoder stopped */
                 audioRunning = false;
-                if (ioctl(audiofd, AUDIO_STOP ,NULL) == -1)
+                ret = ioctl(audiofd, AUDIO_STOP, NULL);
+                saved_errno = errno;
+                /* The DVB decoder gets the audio output back. Not while it
+                 * runs: one of the driver's mixers then refuses the sound card
+                 * (error 8 of truehd-hbr), which has no sound on that output
+                 * until the receiver is restarted (Vu+ Uno 4K SE) */
+                if (!LinuxDvbIsBcmAo(writer))
+                    BcmAoRelease();
+                if (ret == -1)
                 {
-                    linuxdvb_err("AUDIO_STOP: ERROR %d, %s\n", errno, strerror(errno));
+                    ret = 0;
+                    linuxdvb_err("AUDIO_STOP: ERROR %d, %s\n", saved_errno, strerror(saved_errno));
                     if (context->playback->isDash)
                     {
                         ret = cERR_LINUXDVB_ERROR;
