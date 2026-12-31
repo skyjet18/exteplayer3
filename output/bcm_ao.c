@@ -196,7 +196,7 @@ static int server_has_buffer(void)
 
     if (!dir)
         return 0;
-    while (!found && (entry = readdir(dir)) != NULL)
+    for (entry = readdir(dir); entry && !found; entry = readdir(dir))
     {
         char name[300], args[1024];
         const char *arg, *base;
@@ -240,7 +240,7 @@ int BcmAoAvailable(void)
         hbr_device = 0 == access(HBR_DEVICE, R_OK | W_OK);
         if (!hbr_device && !server_has_buffer())
             return 0;
-        if (0 == access("/tmp/exteplayer3_no_bcmao", F_OK))
+        if (0 == access("/tmp/exteplayer3_no_bcmao", F_OK)) // NOSONAR: a switch, only looked for
         {
             ao_log("not used: /tmp/exteplayer3_no_bcmao exists");
             return 0;
@@ -944,7 +944,7 @@ static int video_clock(int64_t *pts)
 static int read_delay(void)
 {
     char text[16] = "";
-    FILE *file = fopen("/tmp/exteplayer3_bcmao_delay", "r");
+    FILE *file = fopen("/tmp/exteplayer3_bcmao_delay", "r"); // NOSONAR: one number, only read
 
     if (!file)
         return 0;
