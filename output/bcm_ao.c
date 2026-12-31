@@ -68,6 +68,7 @@
 #define NO_PTS            ((int64_t)-1)
 #define PTS_WRAP          0x200000000LL
 #define UNIT_PTS          75              /* an access unit is 1/1200 s at 48, 96 and 192 kHz */
+#define DELAY_MAX_PTS     9000            /* of a unit in the receiver: 75 ms in the format */
 #define CLOCK_MS          200             /* between two questions to the video decoder */
 #define STALL_MS          (CLOCK_MS - 50)             /* the video clock stands: no picture, or paused */
 #define SETTLE_MS         100
@@ -632,6 +633,8 @@ static struct {
     int      samples;                     /* of an access unit; 0: no major sync yet */
     int      last_size;                   /* of the last unit, with the codes in it */
     uint16_t last_time;
+    uint16_t out_time;                    /* when the unit is heard, as its own time in samples */
+    int      have_out;
     int64_t  pts;                         /* of the frame being filled */
 } mat;
 
@@ -655,21 +658,55 @@ static void finish_burst(void)
     mat.filled = 0;
 }
 
+/* The units of loud passages are large. The stream has them earlier for it, by
+ * up to 75 ms, and the receiver holds them until they are due: the time they
+ * are due is in the restart header of the first substream, behind a major sync.
+ * Returns by how much this unit is early, in 90 kHz */
+static int64_t unit_delay(const uint8_t *data, uint32_t len, uint16_t time, int major)
+{
+    int64_t delay;
+
+    mat.out_time += (uint16_t)mat.samples;
+    if (major && len > 32)
+    {
+        uint32_t at = 32 + ((data[29] & 1) ? 2 + (data[30] >> 4) * 2 : 0);
+        int substreams = data[20] >> 4;
+
+        while (substreams-- > 0 && at < len)
+            at += (data[at] & 0x80) ? 4 : 2;
+        mat.have_out = at + 4 <= len && data[at] == 0xF1 && (data[at + 1] & 0xFE) == 0xEA;
+        if (mat.have_out)
+            mat.out_time = (uint16_t)(data[at + 2] << 8 | data[at + 3]);
+    }
+    if (!mat.have_out)
+        return 0;
+    delay = (int64_t)(uint16_t)(mat.out_time - time) * UNIT_PTS / mat.samples;
+    return delay > DELAY_MAX_PTS ? 0 : delay;
+}
+
 /* one access unit; 1: a burst is ready */
 static int add_unit(const uint8_t *data, uint32_t len, int64_t pts)
 {
     uint32_t padding = 0, left = len, total = len;
-    int next = 0, ready = 0;
+    int next = 0, ready = 0, major;
     uint16_t time;
 
     if (len < 10 || len > MAT_BYTES / 2)
         return 0;
-    if (data[4] == 0xF8 && data[5] == 0x72 && data[6] == 0x6F && data[7] == 0xBA)
+    major = data[4] == 0xF8 && data[5] == 0x72 && data[6] == 0x6F && data[7] == 0xBA;
+    if (major)
         mat.samples = 40 << ((data[8] >> 4) & 3);
     if (!mat.samples)
         return 0;
 
     time = (uint16_t)(data[2] << 8 | data[3]);
+    if (pts != NO_PTS)
+    {
+        /* from when it is heard to its place in the stream, which the bursts keep */
+        pts -= unit_delay(data, len, time, major);
+        if (pts < 0)
+            pts = 0;
+    }
     if (mat.last_size)
     {
         const int space = (uint16_t)(time - mat.last_time) * 2560 / mat.samples - mat.last_size;
