@@ -147,7 +147,7 @@ done
 # dequantisation) needs -mfpu=neon to compile, so configure finds no
 # intrinsics with the VFP flags and leaves it out. Switched on here, with that
 # flag for these files only: their functions are used after the runtime check.
-if [ "${ARCH:-armhf}" = armhf ]; then
+if [[ "${ARCH:-armhf}" == armhf ]]; then
     grep -q '^#define HAVE_NEON 1' config.h || { echo "ERROR: NEON not enabled"; exit 1; }
     sed -i 's/^#define HAVE_INTRINSICS_NEON 0$/#define HAVE_INTRINSICS_NEON 1/' config.h
     sed -i -e 's/^!HAVE_INTRINSICS_NEON=yes$/HAVE_INTRINSICS_NEON=yes/' -e 's/^INTRINSICS=none$/INTRINSICS=neon/' ffbuild/config.mak
