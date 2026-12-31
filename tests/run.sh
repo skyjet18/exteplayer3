@@ -28,6 +28,12 @@ $cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
     tests/dvb_restart_test.c tools/debug.c tests/bcm_ao_stub.c -Wl,--gc-sections -pthread -o "$tmp/dvb_restart"
 timeout 20 "$tmp/dvb_restart"
 rm -f "$tmp/dvb_restart"
+# The time of TrueHD bursts, for the lip sync of the TrueHD output.
+$cc -g -fsanitize=undefined -ffunction-sections -fdata-sections \
+    -Wno-deprecated-declarations -Iinclude -Iexternal -I"$FFMPEG_BUILD" -I"$FFMPEG_SOURCE" \
+    tests/truehd_time_test.c tools/debug.c -Wl,--gc-sections -pthread -ldl -o "$tmp/truehd_time"
+timeout 20 "$tmp/truehd_time"
+rm -f "$tmp/truehd_time"
 # The stop of the DVB decoders: once per device for OUTPUT_STOP and
 # OUTPUT_CLOSE together, with the requests of a recording driver; no open of
 # a late audio track after the stop.
