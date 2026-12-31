@@ -861,7 +861,7 @@ static bool LinuxDvbVuDriverHasDtsHdFix(void)
     modules = opendir(vuDriverDir ? vuDriverDir : dir);
     if (!modules)
         return false;
-    while (!found && (entry = readdir(modules)) != NULL)
+    for (entry = readdir(modules); entry && !found; entry = readdir(modules))
     {
         size_t len = strlen(entry->d_name), count, i, matched = 0;
         FILE *file;
@@ -872,8 +872,9 @@ static bool LinuxDvbVuDriverHasDtsHdFix(void)
         file = fopen(path, "r");
         if (!file)
             continue;
-        while (!found && (count = fread(block, sizeof(block[0]), sizeof(block) / sizeof(block[0]), file)) > 0)
+        do
         {
+            count = fread(block, sizeof(block[0]), sizeof(block) / sizeof(block[0]), file);
             for (i = 0; i < count && !found; i++)
             {
                 if (block[i] != fix[matched])
@@ -881,7 +882,7 @@ static bool LinuxDvbVuDriverHasDtsHdFix(void)
                 if (block[i] == fix[matched])
                     found = ++matched == sizeof(fix) / sizeof(fix[0]);
             }
-        }
+        } while (count > 0 && !found);
         fclose(file);
     }
     closedir(modules);
