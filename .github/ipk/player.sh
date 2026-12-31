@@ -270,7 +270,7 @@ pictures() {
     # $1 file, rest: ffmpeg with options
     local file=$1
     shift
-    "$@" -v error -i "$file" -map 0:v -c:v rawvideo -f rawvideo - < /dev/null | md5sum | cut -d' ' -f1
+    "$@" -v error -i "$file" -map 0:v -c:v rawvideo -f rawvideo - < /dev/null | sha256sum | cut -d' ' -f1
 }
 same_pictures() {
     # $1 name, $2 file, rest: ffmpeg without the code for the CPU
@@ -278,8 +278,8 @@ same_pictures() {
     shift 2
     a=$(pictures "$file" $FFM)
     b=$(pictures "$file" "$@")
-    # the MD5 of no data: nothing decoded
-    if [ "$a" = "$b" ] && [ "$a" != d41d8cd98f00b204e9800998ecf8427e ]; then
+    # the SHA-256 of no data: nothing decoded
+    if [[ "$a" == "$b" && "$a" != e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ]]; then
         res "$name" "ok, $a"
     else
         fail "$name" "$a / $b"
@@ -293,7 +293,7 @@ if grep -q -- '--enable-libdav1d' $FF/FFMPEG_OPTIONS 2> /dev/null; then
     AV1=av1
     run decode_av1 'av1 \(libdav1d\)' $FFM -hide_banner -i /samples/av1.mp4 -c:v rawvideo -f rawvideo -y /dev/null
 fi
-if [ "${ARCH:-armhf}" = armhf ]; then
+if [[ "${ARCH:-armhf}" == armhf ]]; then
     # a CPU without NEON
     NO_NEON="env QEMU_CPU=cortex-a9,neon=off,vfp-d32=off"
     run no_neon_hwcap 'HWCAP: .*vfp' $NO_NEON LD_SHOW_AUXV=1 /bin/true

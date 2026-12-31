@@ -85,7 +85,7 @@ sudo rm -rf "$R/build/x264/.git"
 sudo cp "$HERE/versions.sh" "$HERE/deps.sh" "$R/build/"
 sudo chroot "$R" /usr/bin/env ARCH=$ARCH /bin/bash /build/deps.sh
 # not on MIPS: no assembler code for it in dav1d, far too slow
-if [ $ARCH != mipsel ]; then
+if [[ $ARCH != mipsel ]]; then
     bash "$HERE/dav1d.sh" "$R"
 fi
 sudo rm -rf "$R/build"
