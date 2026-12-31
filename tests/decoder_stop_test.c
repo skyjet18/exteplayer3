@@ -292,6 +292,28 @@ static void stop_in_fast_forward(bool audio_first)
 static void stop_in_fast_forward_video_first(void) { stop_in_fast_forward(false); }
 static void stop_in_fast_forward_audio_first(void) { stop_in_fast_forward(true); }
 
+/* The queue of the TrueHD output is dropped with the one of the decoder, at the
+ * start and not at the end, where the seek does it. */
+extern int bcm_ao_stub_running;
+static int truehd_resets;
+static int truehd_reset(void) { return truehd_resets++, 0; }
+static void fast_forward_with_truehd(void)
+{
+    start();
+    WriterAudioBcmAoTrueHD.reset = truehd_reset;
+    playback.isForwarding = 1;
+    playback.Speed = 2;
+    both(OUTPUT_FASTFORWARD);
+    assert(truehd_resets == 0);
+    bcm_ao_stub_running = 1;
+    both(OUTPUT_FASTFORWARD);
+    assert(truehd_resets == 1);
+    playback.isForwarding = 0;
+    playback.Speed = 1;
+    both(OUTPUT_FASTFORWARD);
+    assert(truehd_resets == 1);
+}
+
 /* No audio decoder that runs: refused, nothing for the driver to start. */
 static void fast_forward_without_audio(void)
 {
@@ -441,6 +463,7 @@ int main(void)
     failed += run("stop in fast forward", stop_in_fast_forward_video_first);
     failed += run("stop in fast forward, audio first", stop_in_fast_forward_audio_first);
     failed += run("fast forward without audio", fast_forward_without_audio);
+    failed += run("fast forward with TrueHD", fast_forward_with_truehd);
     failed += run("stop after an audio switch", stop_after_audio_switch);
     failed += run("stop after a video switch", stop_after_video_switch);
     failed += run("stop after a failed DASH switch", failed_dash_switch);
