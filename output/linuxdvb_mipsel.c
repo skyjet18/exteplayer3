@@ -1860,6 +1860,10 @@ static int LinuxDvbFastForward(Context_t *context, const char *type)
     /* what is queued would play on at its own pace */
     else if (!strcmp("audio", type) && audiofd != -1 && speed)
     {
+        /* TrueHD has its own queue, of some seconds: the output would play a
+         * piece of it wherever the picture has just come to */
+        if (BcmAoRunning() && WriterAudioBcmAoTrueHD.reset)
+            WriterAudioBcmAoTrueHD.reset();
         if (ioctl(audiofd, AUDIO_CLEAR_BUFFER, 0) == -1)
             linuxdvb_err("AUDIO_CLEAR_BUFFER: ERROR %d, %s\n", errno, strerror(errno));
     }
