@@ -240,7 +240,7 @@ static void uno4k(void) { vuplus_model("uno4k\n"); no_restart(); }
 static void vuplus_driver(const char *name, const char *file, size_t at, size_t words)
 {
     static const __u32 fix[] = { 0xe3a01004, 0xe3500000, 0x05dd32c1, 0x03530000, 0x03a01002 };
-    static char dir[] = "/tmp/dts_hd_XXXXXX";
+    static char dir[] = "/tmp/dts_hd_XXXXXX"; // NOSONAR: for mkdtemp()
     const __u32 other = 0xe3a01004;
     char path[64];
     size_t i;
