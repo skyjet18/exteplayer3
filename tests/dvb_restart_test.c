@@ -170,6 +170,45 @@ static void non_dash_hisilicon_eac3_clear_still_restarts(void)
            requests[3] == AUDIO_PLAY && requests[4] == AUDIO_CONTINUE);
 }
 
+/* From TrueHD of bcm_ao.c to another codec: its output is given back while the
+ * DVB decoder is stopped, in the switch and in a seek that comes before it. */
+extern int bcm_ao_stub_running;
+extern void (*bcm_ao_stub_released)(void);
+static int truehd_released;
+static void truehd_release(void)
+{
+    truehd_released++;
+    assert(request_count && requests[request_count - 1] == AUDIO_STOP);
+}
+
+static void start_truehd(void)
+{
+    start();
+    bcm_ao_stub_running = 1;
+    bcm_ao_stub_released = truehd_release;
+    audioRunning = true;
+    currentAudioBypass = AUDIOTYPE_AC3;
+    audio_encoding = "A_EAC3";
+}
+
+static void truehd_switch_stops_first(void)
+{
+    start_truehd();
+    assert(!LinuxDvbSwitch(&context, "audio"));
+    assert(truehd_released == 1 && audioRunning);
+    assert(requests[0] == AUDIO_STOP && requests[1] == AUDIO_CLEAR_BUFFER);
+    assert(requests[2] == AUDIO_SET_BYPASS_MODE && requests[3] == AUDIO_PLAY);
+}
+
+static void truehd_clear_stops_first(void)
+{
+    start_truehd();
+    audio_encoding = "A_IPCM";
+    assert(!LinuxDvbClear(&context, "audio"));
+    assert(truehd_released == 1 && audioRunning);
+    assert(requests[1] == AUDIO_STOP && requests[2] == AUDIO_PLAY);
+}
+
 /* After the stop nothing starts a decoder again: the FFMPEG thread can still
  * be in a packet and restart the video output after a long gap, or play,
  * clear and continue (a VIDEO_PLAY right after the stop crashed the Vu+ Solo
@@ -322,6 +361,8 @@ int main(void)
     failed += run("DASH audio restart continues", dash_audio_restart_continues);
     failed += run("DASH HiSilicon audio reconfigure", dash_hisilicon_audio_reconfigures_without_stop);
     failed += run("DASH HiSilicon audio reconfigure rejected", dash_hisilicon_audio_reconfigure_rejected);
+    failed += run("TrueHD to E-AC-3", truehd_switch_stops_first);
+    failed += run("TrueHD to PCM, seek first", truehd_clear_stops_first);
     failed += run("no decoder start after the stop", no_start_after_stop);
     failed += run("DASH video codec rejected", dash_video_codec_rejected);
     failed += run("DASH video stop rejected", dash_video_stop_rejected);
