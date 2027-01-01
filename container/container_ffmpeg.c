@@ -1140,6 +1140,117 @@ static int32_t select_dash_audio(Track_t *tracks, int32_t count, int32_t first)
     return best;
 }
 
+/* DASH: the demuxer lists the representations from the manifest and opens
+ * only those that are selected (dash_open_on_demand). Every one that is
+ * opened costs two requests, one after the other, before the start: with all
+ * qualities and languages of a channel that is seconds. An FFmpeg without
+ * the option opens all, as with dashOpenAll. Another audio track is opened
+ * with the first read after it was selected: its first packet brings the real
+ * parameters, dash_update() sets the track and the output up again then. */
+static int32_t g_start_audio_track = -1; /* -t: index in the list of tracks */
+static int32_t dashOpenAll;
+static const AVStream *dashStartAudio;
+
+void start_audio_track_set(int32_t index)
+{
+    g_start_audio_track = index;
+}
+
+static int dash_not_opened(const AVStream *stream)
+{
+    return av_dict_get(stream->metadata, "dash_on_demand", NULL, 0) != NULL;
+}
+
+static char* Codec2Encoding(int32_t codec_id, int32_t media_type, uint8_t *extradata, int extradata_size, int profile, int32_t *version);
+static int AudioTranscoderTarget(AVStream *stream, const char *encoding);
+static int stream_track_id(const AVFormatContext *av, const AVStream *stream);
+
+/* the audio stream to start with: the track of -t, else the one
+ * select_dash_audio() takes, by what the manifest says */
+static AVStream *dash_start_audio(AVFormatContext *av)
+{
+    Track_t *tracks = calloc(av->nb_streams ? av->nb_streams : 1, sizeof(*tracks));
+    AVStream *stream = NULL;
+    int32_t count = 0, best = 0;
+    unsigned int i;
+
+    if (!tracks)
+        return NULL;
+    for (i = 0; i < av->nb_streams; i++)
+    {
+        AVStream *st = av->streams[i];
+        AVCodecParameters *par = get_codecpar(st);
+        AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
+        int32_t version = 0;
+        const char *encoding;
+
+        if (par->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+        encoding = Codec2Encoding((int32_t)par->codec_id, (int32_t)par->codec_type, (uint8_t *)par->extradata,
+                                  (int)par->extradata_size, (int)par->profile, &version);
+        if (!encoding)
+            continue;
+        tracks[count].stream = st;
+        tracks[count].Id = stream_track_id(av, st);
+        tracks[count].Name = lang ? lang->value : "und";
+#if HAVE_CH_LAYOUT
+        tracks[count].channels = par->ch_layout.nb_channels;
+#else
+        tracks[count].channels = par->channels;
+#endif
+        tracks[count].transcode = AudioTranscoderTarget(st, encoding);
+        tracks[count].inject_as_pcm = !tracks[count].transcode &&
+            (!strncmp(encoding, "A_IPCM", 6) || !strncmp(encoding, "A_LPCM", 6));
+        count++;
+    }
+    if (count)
+    {
+        best = g_start_audio_track >= 0 && g_start_audio_track < count ?
+            g_start_audio_track : select_dash_audio(tracks, count, 0);
+        stream = tracks[best].stream;
+    }
+    free(tracks);
+    return stream;
+}
+
+/* after the open: selects the video and the audio to start with, the only
+ * ones that are opened. 0 when the demuxer has opened all. */
+static int dash_select_start(AVFormatContext *av)
+{
+    AVStream *start;
+    int video;
+    unsigned int i;
+
+    dashStartAudio = NULL;
+    for (i = 0; i < av->nb_streams && !dash_not_opened(av->streams[i]); i++)
+        ;
+    if (i == av->nb_streams)
+        return 0;
+    video = select_dash_video(av);
+    dashStartAudio = start = dash_start_audio(av);
+    for (i = 0; i < av->nb_streams; i++)
+    {
+        AVStream *st = av->streams[i];
+        enum AVMediaType type = get_codecpar(st)->codec_type;
+        if (type == AVMEDIA_TYPE_VIDEO)
+            st->discard = (int)i == video ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        else if (type == AVMEDIA_TYPE_AUDIO)
+            st->discard = st == start ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    }
+    ffmpeg_printf(1, "DASH: %u streams listed, opened: video %d, audio %d\n", av->nb_streams,
+                  video, start ? start->index : -1);
+    return 1;
+}
+
+/* after the stream info: what was selected gave no packet, or its real
+ * parameters make the player take another video */
+static int dash_start_failed(AVFormatContext *av)
+{
+    int video = select_dash_video(av);
+    return (video >= 0 && dash_not_opened(av->streams[video])) ||
+           (dashStartAudio && dash_not_opened(dashStartAudio));
+}
+
 static int subtitle_is_forced(AVStream *stream)
 {
     AVDictionaryEntry *title;
@@ -7637,6 +7748,10 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
     pavio_opts = &avio_opts;
 
     av_dict_set(&avio_opts, "dash_subtitle_default_discard", "1", 0);
+    /* the PCM export needs the decoder of every track at the start */
+    int dash_on_demand = 0;
+    if (AVIdx == 0 && !dashOpenAll && !pcm_audio_export_enabled && g_sel_program_id <= 0)
+        av_dict_set(&avio_opts, "dash_open_on_demand", "1", 0);
     drm_key_prepare(avContextTab[AVIdx], &avio_opts);
     /* http only (limit 0 otherwise). With reconnect=1 one read of a server
      * that went silent is retried by http.c for more than three minutes,
@@ -7700,8 +7815,13 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
     }
 
     if (AVIdx == 0)
+    {
         context->playback->isDash = avContextTab[0]->iformat &&
             !strcmp(avContextTab[0]->iformat->name, "dash");
+        dashStartAudio = NULL;
+        if (context->playback->isDash)
+            dash_on_demand = dash_select_start(avContextTab[0]);
+    }
 
     //ffmpeg5: error: assignment of member 'flags' in read-only object -> so commented out next line
     //avContextTab[AVIdx]->iformat->flags |= AVFMT_SEEK_TO_PTS;
@@ -7755,10 +7875,16 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
 #endif
 
     /* The demuxer took hls_quality_mode and the one variant it opened has no
-     * picture here: open the input once more with all variants. */
-    if (hls_preselect && hls_preselection_without_writer(avContextTab[AVIdx]))
+     * picture here: open the input once more with all variants. The same for
+     * DASH when a representation selected from the manifest cannot be read. */
+    int dash_all = dash_on_demand && !PlaybackDieNow(0) && dash_start_failed(avContextTab[AVIdx]);
+    if (dash_all || (hls_preselect && hls_preselection_without_writer(avContextTab[AVIdx])))
     {
-        ffmpeg_printf(1, "no writer for the video of the preselected variant, opening all variants\n");
+        if (dash_all)
+            ffmpeg_err("DASH: a selected stream could not be read, opening all\n");
+        else
+            ffmpeg_printf(1, "no writer for the video of the preselected variant, opening all variants\n");
+        dashStartAudio = NULL;
 #ifdef USE_CUSTOM_IO
         if (use_custom_io[AVIdx])
         {
@@ -7767,9 +7893,11 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
         }
 #endif
         avformat_close_input(&avContextTab[AVIdx]);
-        g_hls_all_variants = 1;
+        g_hls_all_variants = !dash_all;
+        dashOpenAll = dash_all;
         err = container_ffmpeg_init_av_context(context, filename, fileSize, moovAtomFile, moovAtomOffset, AVIdx);
         g_hls_all_variants = 0;
+        dashOpenAll = 0;
         return err;
     }
 
@@ -8999,6 +9127,10 @@ static int32_t update_tracks(Context_t *context, char *filename, int32_t initial
             if (!currAudioTrack)
             {
                 selTrackIdx = select_dash_audio(Tracks, TrackCount, selTrackIdx);
+                /* the one that is open already */
+                for (i = 0; initial && dashStartAudio && i < TrackCount; ++i)
+                    if (!Tracks[i].pending && Tracks[i].Id >= 0 && Tracks[i].stream == dashStartAudio)
+                        selTrackIdx = i;
             }
             if (avContextTab[0] && avContextTab[0]->iformat &&
                 !strcmp(avContextTab[0]->iformat->name, "dash") && dashAudioLanguage)
