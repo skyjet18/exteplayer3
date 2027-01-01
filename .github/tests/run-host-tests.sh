@@ -192,6 +192,21 @@ else
   fi
 fi
 
+# ---- tests/dash_on_demand.py ----------------------------------------------
+what="DASH: only the video and audio that are played are opened at the start, others when they are selected"
+if ! have tests/dash_on_demand.py; then
+  skip dash_on_demand "tests/dash_on_demand.py is not in this tree" "$what"
+else
+  selected dash_on_demand && player timing
+  if [[ $timing = yes ]]; then
+    step dash_on_demand 300 "$what" \
+      python3 tests/dash_on_demand.py --player "$OUT/exteplayer3-timing" --ffmpeg "$FF" \
+      --audio-output "$APES"
+  else
+    skip dash_on_demand "the timing player did not build" "$what"
+  fi
+fi
+
 # ---- tests/trick_play.py --------------------------------------------------
 what="trick play of the player: f8/b8 on keyframes only without audio, continue, trick end, refused in live TS mode"
 if ! have tests/trick_play.py; then
